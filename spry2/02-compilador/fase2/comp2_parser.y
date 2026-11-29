@@ -515,8 +515,8 @@ literal
     : LIT_ENT   { $$ = nodo_lit_ent($1); }
     | LIT_REAL  { $$ = nodo_lit_real($1); }
     | LIT_BOOL  { $$ = nodo_lit_bool($1); }
-    | LIT_CAR   { Nodo* n = nodo(N_LIT_CAR); n->sval = $1; $$ = n; }
-    | LIT_CAD   { Nodo* n = nodo(N_LIT_CAD); n->sval = $1; $$ = n; }
+    | LIT_CAR   { Nodo* n = nodo(N_LIT_CAR); n->sval = $1; n->linea = yylineno; $$ = n; }
+    | LIT_CAD   { Nodo* n = nodo(N_LIT_CAD); n->sval = $1; n->linea = yylineno; $$ = n; }
     ;
 
 %%

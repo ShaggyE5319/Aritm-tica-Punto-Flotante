@@ -1,0 +1,9 @@
+// La variable de control de 'desde' (y sus limites) deben ser enteros: el ciclo
+// compara y suma con aritmetica entera, con un decimal daria basura.
+programa DesdeDecimal;
+inicio
+    decimal x;
+    desde x = 1 hasta 3 {
+        mostrar x;
+    }
+fin DesdeDecimal;

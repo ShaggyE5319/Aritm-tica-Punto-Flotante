@@ -1,0 +1,33 @@
+// ============================================================
+// Comparaciones entre decimales (incluye negativos).
+// Seis operadores de comparacion sobre cada par. FCMP exige tres
+// operandos en el ensamblador actual (ver codegen.cpp, gen_binop);
+// con dos comparaba el operando derecho contra R0.
+// ============================================================
+programa ComparacionesDecimales;
+inicio
+    mostrar 1.5 == 2.5;
+    mostrar 1.5 != 2.5;
+    mostrar 1.5 < 2.5;
+    mostrar 1.5 <= 2.5;
+    mostrar 1.5 > 2.5;
+    mostrar 1.5 >= 2.5;
+    mostrar 2.5 == 2.5;
+    mostrar 2.5 != 2.5;
+    mostrar 2.5 < 2.5;
+    mostrar 2.5 <= 2.5;
+    mostrar 2.5 > 2.5;
+    mostrar 2.5 >= 2.5;
+    mostrar 3.5 == 2.5;
+    mostrar 3.5 != 2.5;
+    mostrar 3.5 < 2.5;
+    mostrar 3.5 <= 2.5;
+    mostrar 3.5 > 2.5;
+    mostrar 3.5 >= 2.5;
+    mostrar -1.5 == 0.5;
+    mostrar -1.5 != 0.5;
+    mostrar -1.5 < 0.5;
+    mostrar -1.5 <= 0.5;
+    mostrar -1.5 > 0.5;
+    mostrar -1.5 >= 0.5;
+fin ComparacionesDecimales;

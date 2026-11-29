@@ -264,9 +264,28 @@ static void registrar_tda(Nodo* n) {
     tabla.declarar(s);
 }
 
-/* con todos los TDA ya registrados: los campos de tipo TDA deben existir
- * y los valores iniciales de los campos deben tener tipo compatible */
+/* ¿el TDA 'desde' contiene (directa o indirectamente) un campo del TDA 'objetivo'? */
+static bool contiene_tda(const std::string& desde, const std::string& objetivo,
+                         std::set<std::string>& visto) {
+    Simbolo* t = buscar_tda(desde);
+    if (!t) return false;
+    for (const std::string& nombre : t->orden_campos) {
+        const CampoInfo& c = t->campos[nombre];
+        if (c.tipo != TIPO_TDA) continue;
+        if (c.tipo_nombre == objetivo) return true;
+        if (visto.insert(c.tipo_nombre).second && contiene_tda(c.tipo_nombre, objetivo, visto))
+            return true;
+    }
+    return false;
+}
+
+/* con todos los TDA ya registrados: los campos de tipo TDA deben existir,
+ * un TDA no puede contenerse a si mismo y los valores iniciales de los
+ * campos deben tener tipo compatible */
 static void validar_tda(Nodo* n) {
+    std::set<std::string> visto;
+    if (contiene_tda(n->sval, n->sval, visto))
+        err(n->linea, "el TDA '" + n->sval + "' se contiene a si mismo");
     for (auto c : n->hijos) {
         if (c->tipo == TIPO_TDA && !buscar_tda(c->tipo_nombre))
             err(c->linea, "tipo '" + c->tipo_nombre + "' no declarado en el campo '" + c->sval + "'");
@@ -476,12 +495,21 @@ static void analizar(Nodo* n) {
             break;
         case N_DESDE: {
             /* declara la variable de control como entero si no existe */
-            if (!tabla.buscar(n->sval)) {
+            Simbolo* v = tabla.buscar(n->sval);
+            if (!v) {
                 Simbolo s; s.nombre=n->sval; s.tipo=TIPO_ENTERO; s.clase=C_VARIABLE;
                 s.linea_declaracion = n->linea;
                 tabla.declarar(s);
+            } else if (!es_numerico(v->tipo) || v->tipo == TIPO_DECIMAL ||
+                       v->clase == C_ARREGLO || v->clase == C_MATRIZ) {
+                /* el ciclo compara y suma con aritmetica entera */
+                err(n->linea, "la variable de control '" + n->sval + "' de 'desde' debe ser entera");
             }
-            tipo_expr(n->hijos[0]); tipo_expr(n->hijos[1]); tipo_expr(n->hijos[2]);
+            TipoDato t0 = tipo_expr(n->hijos[0]);
+            TipoDato t1 = tipo_expr(n->hijos[1]);
+            TipoDato t2 = tipo_expr(n->hijos[2]);
+            if (t0 == TIPO_DECIMAL || t1 == TIPO_DECIMAL || t2 == TIPO_DECIMAL)
+                err(n->linea, "el inicio, el limite y el paso de 'desde' deben ser enteros");
             analizar(n->hijos[3]);
             break;
         }

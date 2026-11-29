@@ -33,6 +33,7 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <set>
 #include "ast.h"
 #include "simbolos.h"
 
@@ -98,6 +99,7 @@ struct TdaLay {
     std::vector<CampoLay> campos;
     int  palabras = 1;
     bool listo = false, en_curso = false;
+    bool invalido = false;          /* se contiene a si mismo (directa o indirectamente) */
     Nodo* nodo = nullptr;           /* N_DECL_TDA */
 };
 static std::map<std::string, TdaLay> layouts;
@@ -116,8 +118,12 @@ static TdaLay* layout(const std::string& nombre, int linea) {
     auto it = layouts.find(nombre);
     if (it == layouts.end()) { cg_err(linea, "tipo TDA no declarado: '" + nombre + "'"); return nullptr; }
     TdaLay* t = &it->second;
-    if (t->listo) return t;
-    if (t->en_curso) { cg_err(linea, "el TDA '" + nombre + "' se contiene a si mismo"); return nullptr; }
+    if (t->listo) return t->invalido ? nullptr : t;
+    if (t->en_curso) {
+        cg_err(linea, "el TDA '" + nombre + "' se contiene a si mismo");
+        t->invalido = true;
+        return nullptr;
+    }
     t->en_curso = true;
     int off = 0;
     for (auto c : t->nodo->hijos) {                 /* N_CAMPO_TDA */
@@ -133,7 +139,7 @@ static TdaLay* layout(const std::string& nombre, int linea) {
     }
     t->palabras = off > 0 ? off : 1;
     t->en_curso = false; t->listo = true;
-    return t;
+    return t->invalido ? nullptr : t;
 }
 
 /* junta todos los N_DECL_TDA del AST (estan antes o dentro del programa) */
@@ -248,12 +254,17 @@ static void gen_binop(Nodo* n) {
     }
 
     /* comparaciones -> 0/1.
-     * CMP (enteros) y FCMP (reales) fijan Z y N (en FCMP, V=0). Con V=0:
+     * CMP (enteros) y FCMP (reales) fijan Z y N (V siempre es 0). Con V=0:
      *   JZ -> igual ; JNZ -> distinto ; JL -> N!=V => N=1 (menor) ;
      *   JG -> Z=0 y N=V => Z=0 y N=0 (mayor).
-     * Esto vale igual para enteros y reales. */
+     * Esto vale igual para enteros y reales.
+     *
+     * FCMP se escribe con TRES operandos ($r0 es el 'rd', que FCMP no usa):
+     * el ensamblador solo trata CMP y TEST como instrucciones de dos fuentes,
+     * asi que 'FCMP $r11, $r12' se codificaba como rd=r11, rf1=r12, rf2=r0 y
+     * comparaba R12 contra R0 en lugar de R11 contra R12. */
     if (op=="=="||op=="!="||op=="<"||op=="<="||op==">"||op==">=") {
-        if (real) emit("FCMP $r11, $r12"); else emit("CMP $r11, $r12");
+        if (real) emit("FCMP $r0, $r11, $r12"); else emit("CMP $r11, $r12");
         std::string lt = nueva_etq("cmp_t"), lx = nueva_etq("cmp_x");
         /* salto que indica VERDADERO (directo) o que hay que invertir */
         const char* j = "JMP"; bool invertir = false;
@@ -301,6 +312,14 @@ static void gen_expr(Nodo* n) {
             emit("LOAD $r15, " + etq_c + "   ; decimal " + std::to_string(d));
             break;
         }
+        case N_LIT_CAD:
+            /* el emulador solo tiene salida numerica (OUT puertos 0 y 1): una
+             * cadena no se puede mostrar. Se avisa en vez de imprimir un 0 en silencio. */
+            std::fprintf(stderr, "[CODEGEN] aviso (linea %d): la cadena %s no se puede mostrar ni usar "
+                                 "(Spry 1.0 no tiene salida de texto); se evalua como 0\n",
+                         n->linea, n->sval.c_str());
+            emit("LDI $r15, #0               ; cadena no soportada");
+            break;
         case N_LIT_CAR:
             emit("LDI $r15, #" + std::to_string((long)(unsigned char)
                  (n->sval.size()>=2? n->sval[1] : '?')));
@@ -675,7 +694,15 @@ static std::vector<int> dims_de_decl(Nodo* lista, int linea) {
     return d;
 }
 
-static void gen_decl(Nodo* n) {
+/* Datos globales ya declarados por adelantado (ver generar_codigo): las
+ * funciones se generan ANTES que el cuerpo del programa, y para que puedan
+ * usar las variables globales estas deben existir ya en la tabla de simbolos. */
+static std::set<Nodo*> predeclarados;
+
+/* Declara una variable, constante, arreglo o matriz y reserva su almacenamiento.
+ * No emite codigo (la inicializacion la emite gen_decl donde esta la declaracion).
+ * Devuelve el simbolo, o nullptr si hubo un error. */
+static Simbolo* declarar_dato(Nodo* n) {
     switch (n->clase) {
         case N_DECL_VAR: {
             std::vector<int> dims = dims_de_decl(n->hijos.empty() ? nullptr : n->hijos[0], n->linea);
@@ -690,25 +717,63 @@ static void gen_decl(Nodo* n) {
                 else
                     s = declarar(n->sval, n->tipo, C_MATRIZ, dims[0]*dims[1], dims[0], dims[1], n->tipo_nombre);
                 reservar_espacio(s->etiqueta, total);
+                return s;
+            }
+            if (n->tipo == TIPO_TDA) {
+                /* variable TDA: bloque de palabras consecutivas */
+                TdaLay* t = layout(n->tipo_nombre, n->linea);
+                if (!t) return nullptr;
+                Simbolo* s = declarar(n->sval, TIPO_TDA, C_VARIABLE, 0, 0, 0, n->tipo_nombre);
+                reservar_espacio(s->etiqueta, t->palabras);
+                return s;
+            }
+            Simbolo* s = declarar(n->sval, n->tipo, C_VARIABLE, 0, 0, 0, n->tipo_nombre);
+            reservar_var(s->etiqueta);
+            return s;
+        }
+        case N_DECL_CONST: {
+            Simbolo* s = declarar(n->sval, n->tipo, C_CONSTANTE);
+            reservar_var(s->etiqueta);
+            return s;
+        }
+        case N_DECL_ARR: {
+            int len = (n->hijos[0]->clase==N_LIT_ENT)? (int)n->hijos[0]->ival : 1;
+            Simbolo* s = declarar(n->sval, n->tipo, C_ARREGLO, len, 0, 0, n->tipo_nombre);
+            reservar_espacio(s->etiqueta, len * palabras_de(n->tipo, n->tipo_nombre, n->linea));
+            return s;
+        }
+        case N_DECL_MAT: {
+            int f = (n->hijos[0]->clase==N_LIT_ENT)? (int)n->hijos[0]->ival:1;
+            int c = (n->hijos[1]->clase==N_LIT_ENT)? (int)n->hijos[1]->ival:1;
+            Simbolo* s = declarar(n->sval, n->tipo, C_MATRIZ, f*c, f, c, n->tipo_nombre);
+            reservar_espacio(s->etiqueta, f*c * palabras_de(n->tipo, n->tipo_nombre, n->linea));
+            return s;
+        }
+        default: return nullptr;
+    }
+}
+
+static void gen_decl(Nodo* n) {
+    switch (n->clase) {
+        case N_DECL_VAR: {
+            Simbolo* s = predeclarados.count(n) ? tabla.buscar(n->sval) : declarar_dato(n);
+            if (!s) break;
+            if (s->clase == C_ARREGLO || s->clase == C_MATRIZ) {
                 if (n->hijos.size() > 1)
                     cg_err(n->linea, "los inicializadores de arreglo no estan soportados");
                 break;
             }
-            if (n->tipo == TIPO_TDA) {
-                /* variable TDA: bloque de palabras consecutivas + construccion
-                 * (defaults, 'nuevo T(...)' o copia) cada vez que se ejecuta la declaracion */
+            if (s->tipo == TIPO_TDA) {
+                /* variable TDA: se construye (defaults, 'nuevo T(...)' o copia)
+                 * cada vez que se ejecuta la declaracion */
                 TdaLay* t = layout(n->tipo_nombre, n->linea);
                 if (!t) break;
-                Simbolo* s = declarar(n->sval, TIPO_TDA, C_VARIABLE, 0, 0, 0, n->tipo_nombre);
-                reservar_espacio(s->etiqueta, t->palabras);
                 emit("LEA  $r15, " + s->etiqueta + "   ; &" + n->sval);
                 emit("PUSH $r15                  ; direccion del TDA");
                 gen_tda_construir(t, n->hijos.size() > 1 ? n->hijos[1] : nullptr, n->linea);
                 emit("POP  $r11");
                 break;
             }
-            Simbolo* s = declarar(n->sval, n->tipo, C_VARIABLE, 0, 0, 0, n->tipo_nombre);
-            reservar_var(s->etiqueta);
             if (n->hijos.size() > 1) {         /* init */
                 gen_expr(n->hijos[1]);
                 if (n->tipo==TIPO_DECIMAL && !es_real(n->hijos[1]->tipo))
@@ -718,27 +783,18 @@ static void gen_decl(Nodo* n) {
             break;
         }
         case N_DECL_CONST: {
-            Simbolo* s = declarar(n->sval, n->tipo, C_CONSTANTE);
-            reservar_var(s->etiqueta);
+            Simbolo* s = predeclarados.count(n) ? tabla.buscar(n->sval) : declarar_dato(n);
+            if (!s) break;
             gen_expr(n->hijos[0]);
             if (n->tipo==TIPO_DECIMAL && !es_real(n->hijos[0]->tipo))
                 emit("ITOF $r15,$r15,$r15");
             emit("STORE $r15, " + s->etiqueta + "   ; const " + n->sval);
             break;
         }
-        case N_DECL_ARR: {
-            int len = (n->hijos[0]->clase==N_LIT_ENT)? (int)n->hijos[0]->ival : 1;
-            Simbolo* s = declarar(n->sval, n->tipo, C_ARREGLO, len, 0, 0, n->tipo_nombre);
-            reservar_espacio(s->etiqueta, len * palabras_de(n->tipo, n->tipo_nombre, n->linea));
+        case N_DECL_ARR:
+        case N_DECL_MAT:
+            if (!predeclarados.count(n)) declarar_dato(n);
             break;
-        }
-        case N_DECL_MAT: {
-            int f = (n->hijos[0]->clase==N_LIT_ENT)? (int)n->hijos[0]->ival:1;
-            int c = (n->hijos[1]->clase==N_LIT_ENT)? (int)n->hijos[1]->ival:1;
-            Simbolo* s = declarar(n->sval, n->tipo, C_MATRIZ, f*c, f, c, n->tipo_nombre);
-            reservar_espacio(s->etiqueta, f*c * palabras_de(n->tipo, n->tipo_nombre, n->linea));
-            break;
-        }
         case N_DECL_TDA:
             /* registrado por semantica; sin almacenamiento propio */
             declarar(n->sval, TIPO_TDA, C_TDA);
@@ -970,9 +1026,12 @@ static void gen_sent(Nodo* n) {
                 Nodo* c = n->hijos[i];
                 if (c->sval=="pred") { pred = c; continue; }
                 std::string lno=nueva_etq("ca_n");
-                emit("LOAD $r11, " + tmp);
+                /* el valor del caso se evalua primero (puede usar R11/R12) y
+                 * recien despues se carga el valor del segun para comparar */
                 gen_expr(c->hijos[0]);       /* valor del caso -> R15 */
-                emit("CMP $r11, $r15");
+                emit("MOV $r12, $r15");
+                emit("LOAD $r11, " + tmp);
+                emit("CMP $r11, $r12");
                 emit("JNZ " + lno);
                 for (size_t k=1;k<c->hijos.size();k++) gen_sent(c->hijos[k]);
                 emit("JMP " + lfin);
@@ -1080,6 +1139,16 @@ int generar_codigo(Nodo* raiz, FILE* out, const char* fuente) {
     /* firmas de todas las funciones (globales) antes de generar ningun cuerpo */
     for (auto h : prog->hijos)
         if (h->clase==N_DECL_FUNC || h->clase==N_DECL_PROC) predeclarar_func(h);
+    /* datos globales (variables, constantes, arreglos, matrices): se declaran y
+     * reservan ahora para que las funciones, que se generan primero, los vean.
+     * Su inicializacion se emite luego, en su sitio, dentro del programa principal. */
+    predeclarados.clear();
+    for (auto h : prog->hijos)
+        if (h->clase==N_DECL_VAR || h->clase==N_DECL_CONST ||
+            h->clase==N_DECL_ARR || h->clase==N_DECL_MAT) {
+            predeclarados.insert(h);
+            declarar_dato(h);
+        }
     /* primero generamos las funciones (van a la zona 'funciones'),
        recorriendo las declaraciones func/proc de primer nivel */
     for (auto h : prog->hijos)

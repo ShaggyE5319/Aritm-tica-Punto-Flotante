@@ -1,0 +1,20 @@
+// ============================================================
+// 'segun' con expresiones aritmeticas en el valor del 'caso'. Evaluar el
+// caso usa los temporales R11/R12, que no deben pisar el valor comparado.
+// ============================================================
+programa SegunExpr;
+inicio
+    entero a = 4;
+    segun (a * 2) {
+        caso 1 + 1: mostrar 1;
+        caso 4 * 2: mostrar 2;
+        predeterminado: mostrar 3;
+    }
+    segun (99) {
+        caso 1: mostrar 10;
+        predeterminado: mostrar 20;
+    }
+    segun (1) {
+        caso 1: mostrar 30;
+    }
+fin SegunExpr;

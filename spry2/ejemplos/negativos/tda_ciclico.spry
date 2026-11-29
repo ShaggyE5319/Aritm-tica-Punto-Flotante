@@ -1,0 +1,10 @@
+// Un TDA no puede contenerse a si mismo (ocuparia un espacio infinito).
+tda Nodo {
+    entero valor;
+    Nodo siguiente;
+};
+
+programa TdaCiclico;
+inicio
+    Nodo n;
+fin TdaCiclico;

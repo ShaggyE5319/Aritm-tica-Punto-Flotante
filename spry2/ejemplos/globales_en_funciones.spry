@@ -1,0 +1,45 @@
+// ============================================================
+// Variables, constantes y arreglos GLOBALES usados dentro de funciones y
+// procedimientos. Las funciones se generan antes que el cuerpo del programa,
+// por lo que los datos globales deben declararse antes de generarlas.
+// ============================================================
+entero contador = 10;
+constante decimal PI = 3.14159;
+decimal acum = 0.0;
+arreglo tabla[5] de entero;
+entero cnt = 0;
+
+funcion incrementa(entero d) : entero {
+    contador += d;
+    retornar contador;
+}
+
+procedimiento suma_area(decimal r) {
+    acum += PI * r * r;
+}
+
+procedimiento llenar(entero n) {
+    entero i;
+    desde i = 0 hasta n - 1 { tabla[i] = i * i; }
+}
+
+funcion tocar() : logico {
+    cnt++;
+    retornar verdadero;
+}
+
+programa Globales;
+inicio
+    logico r;
+    mostrar incrementa(5);
+    mostrar incrementa(7);
+    mostrar contador;
+    suma_area(2.0);
+    suma_area(1.0);
+    mostrar acum;
+    llenar(5);
+    mostrar tabla[3], tabla[4];
+    r = falso && tocar();
+    r = verdadero && tocar();
+    mostrar cnt;
+fin Globales;
