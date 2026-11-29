@@ -1,0 +1,35 @@
+// ============================================================
+// Programa 4: Funcion 'potencia' y uso de 'repetir...mientras'.
+// Ejercita: declaracion de funcion con parametros y retorno,
+// llamada a funcion, repetir, acumulador.
+// Calcula potencia(2, 10) = 1024.
+//
+// Las declaraciones globales (funciones) van antes de 'programa',
+// segun la gramatica:  Unidad ::= DeclaracionGlobal* Programa
+// ============================================================
+funcion potencia(entero base, entero exp) : entero {
+    entero resultado = 1;
+    entero k = 0;
+    mientras (k < exp) {
+        resultado = resultado * base;
+        k = k + 1;
+    }
+    retornar resultado;
+}
+
+programa Potencias;
+inicio
+    entero p;
+    entero n = 1;
+    entero acum = 1;
+
+    p = potencia(2, 10);     // 1024
+    mostrar p;
+
+    // tabla de potencias de 3 con 'repetir'
+    repetir {
+        acum = acum * 3;
+        n = n + 1;
+    } mientras (n <= 4);     // 3^4 = 81
+    mostrar acum;
+fin Potencias;

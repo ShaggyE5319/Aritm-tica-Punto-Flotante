@@ -1,0 +1,45 @@
+// ============================================================
+// Programa de ejemplo en SpryC (lenguaje de alto nivel).
+// Sirve para demostrar el MODULO DE ANALISIS LEXICO (fase D).
+// Incluye: TDA, secuencia, seleccion, iteracion, arreglos,
+// matrices y aritmetica de punto flotante.
+// ============================================================
+programa Estadisticas;
+
+tda Punto
+  real x;
+  real y;
+fin
+
+var
+  ent    n = 5;
+  real   suma = 0.0;
+  real   promedio;
+  arreglo de real datos[5];
+  matriz  de ent  tabla[3][3];
+  bool    valido = verdadero;
+
+funcion real media(arreglo de real v, ent longitud) {
+  real acc = 0.0;
+  ent i = 0;
+  mientras (i < longitud) {
+    acc += v[i];
+    i++;
+  }
+  retornar acc / longitud;
+}
+
+// secuencia + iteracion para llenar el arreglo
+para (ent i = 0; i hasta n; paso 1) {
+  datos[i] = i * 1.5;
+}
+
+promedio = media(datos, n);
+
+// seleccion
+si (promedio >= 3.0) {
+  escribir("Promedio alto: ");
+  escribir(promedio);
+} sino {
+  escribir("Promedio bajo");
+}

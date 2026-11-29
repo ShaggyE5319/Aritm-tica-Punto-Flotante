@@ -1,0 +1,28 @@
+// ============================================================
+// Programa 2: Estadistica de un arreglo con aritmetica de punto
+// flotante (IEEE-754). Llena un arreglo, suma sus elementos y
+// calcula el promedio en 'decimal'. Ejercita: arreglo, desde,
+// decimal, division real, conversion entero->decimal.
+// ============================================================
+programa Estadistica;
+inicio
+    arreglo datos[5] de entero;
+    entero i;
+    entero suma = 0;
+    decimal promedio;
+
+    // llenar el arreglo: datos[i] = (i + 1) * 10
+    desde i = 0 hasta 4 {
+        datos[i] = (i + 1) * 10;    // 10, 20, 30, 40, 50
+    }
+
+    // acumular la suma
+    desde i = 0 hasta 4 {
+        suma = suma + datos[i];     // 150
+    }
+    mostrar suma;
+
+    // promedio en coma flotante: 150 / 4.0 = 37.5 (division IEEE-754)
+    promedio = suma / 4.0;
+    mostrar promedio;
+fin Estadistica;

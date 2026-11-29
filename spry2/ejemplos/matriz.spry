@@ -1,0 +1,35 @@
+// ============================================================
+// Programa 3: Traza de una matriz y conteo con 'segun/caso'.
+// Ejercita: matriz 2D, dobles indices [i][j], desde anidado,
+// segun/caso, condicionales. Llena una matriz 3x3 con i*3+j,
+// suma la diagonal (traza) y clasifica el resultado.
+// ============================================================
+programa MatrizTraza;
+inicio
+    matriz m[3,3] de entero;
+    entero i;
+    entero j;
+    entero traza = 0;
+    entero clase = 0;
+
+    // llenar: m[i][j] = i*3 + j
+    desde i = 0 hasta 2 {
+        desde j = 0 hasta 2 {
+            m[i][j] = i * 3 + j;
+        }
+    }
+
+    // traza = m[0][0] + m[1][1] + m[2][2] = 0 + 4 + 8 = 12
+    desde i = 0 hasta 2 {
+        traza = traza + m[i][i];
+    }
+    mostrar traza;
+
+    // clasificar la traza con 'segun'
+    segun (traza) {
+        caso 12: clase = 100;
+        caso 0:  clase = 1;
+        predeterminado: clase = 999;
+    }
+    mostrar clase;
+fin MatrizTraza;

@@ -1,0 +1,31 @@
+// ============================================================
+// Programa 5: Geometria con punto flotante IEEE-754 y TDA.
+// Define un TDA 'Punto', usa constantes decimales y calcula el
+// area y el perimetro de un circulo. Ejercita: tda, constante,
+// decimal, aritmetica flotante, operador ternario.
+//
+// El TDA es una DeclaracionGlobal y va antes de 'programa'.
+// ============================================================
+tda Punto {
+    decimal x;
+    decimal y;
+};
+
+programa Circulo;
+inicio
+    constante decimal PI = 3.1416;
+    decimal radio = 5.0;
+    decimal area;
+    decimal perimetro;
+    logico grande;
+
+    // area = PI * r * r ; perimetro = 2 * PI * r
+    area = PI * radio * radio;          // 78.54
+    perimetro = 2.0 * PI * radio;       // 31.416
+    mostrar area;
+    mostrar perimetro;
+
+    // ternario: ¿el area supera 50?
+    grande = (area > 50.0) ? 1 : 0;
+    mostrar grande;                     // 1
+fin Circulo;

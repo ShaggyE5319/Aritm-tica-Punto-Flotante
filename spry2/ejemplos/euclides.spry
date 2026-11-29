@@ -1,0 +1,22 @@
+// ============================================================
+// Programa 1: Algoritmo de Euclides (MCD) - OBLIGATORIO
+// Calcula el maximo comun divisor de dos enteros por restas
+// sucesivas (version con modulo tambien valida).
+// Lenguaje SpryC segun SPRY.ebnf.
+// ============================================================
+programa Euclides;
+inicio
+    entero a = 48;
+    entero b = 36;
+
+    mientras (a != b) {
+        si (a > b) {
+            a = a - b;
+        } sino {
+            b = b - a;
+        }
+    }
+
+    // a contiene el MCD(48, 36) = 12
+    mostrar a;
+fin Euclides;

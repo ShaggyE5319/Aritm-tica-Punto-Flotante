@@ -1,0 +1,47 @@
+// ============================================================
+// Programa de alto nivel SpryC compilable de extremo a extremo.
+// Demuestra: variables, aritmetica entera y de punto flotante,
+// arreglos, iteracion (para / mientras) y seleccion (si / sino).
+//
+// Ejecutar con:   ./spry.sh ejemplos/programa.spryc -b 0x200 -q
+// ============================================================
+programa Demostracion;
+
+var
+  ent     n = 5;
+  ent     factorial = 1;
+  ent     i;
+  ent     total = 0;
+  arreglo de ent  v[5];
+  real    x = 3.14;
+  real    y = 2.0;
+  real    z;
+
+// --- iteracion con 'mientras': factorial de n ---
+mientras (n > 1) {
+  factorial = factorial * n;
+  n = n - 1;
+}
+escribir(factorial);          // 120
+
+// --- iteracion con 'para' + arreglos ---
+para (i = 0; i hasta 5; paso 1) {
+  v[i] = i * 10;              // 0,10,20,30,40
+}
+para (i = 0; i hasta 5; paso 1) {
+  total = total + v[i];
+}
+escribir(total);              // 100
+
+// --- seleccion ---
+si (total > 50) {
+  escribir(1);
+} sino {
+  escribir(0);
+}
+
+// --- aritmetica de punto flotante ---
+z = (x + y) * y;              // 10.28
+escribir(z);
+
+fin
