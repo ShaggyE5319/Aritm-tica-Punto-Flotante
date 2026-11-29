@@ -18,7 +18,7 @@ ASM     := 03-ensamblador/ensamblador
 LINK    := 04-enlazador/enlazador
 EMU     := 05-emulador/emulador
 
-.PHONY: all clean test test2 tests gui
+.PHONY: all clean test test2 tests bateria gui
 
 all: $(PREPROC) $(LEXICO) $(COMPILA) $(COMPILA2) $(ASM) $(LINK) $(EMU)
 	@echo "==> SPL construido: preprocesador, lexico, compiladores (F1 y F2 YACC), ensamblador, enlazador, emulador."
@@ -82,6 +82,10 @@ test2: all
 # Regresion con salidas esperadas (ejemplos/*.esperado y ejemplos/negativos/*.error)
 tests: all
 	@tests/run.sh
+
+# Bateria de programas "reales" con resultados esperados calculados en Python
+bateria: all
+	@python3 tests/bateria.py
 
 # --- Interfaz grafica (Tkinter) ---
 gui: all

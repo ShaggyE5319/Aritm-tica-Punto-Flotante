@@ -89,7 +89,10 @@ flotante.
 - `nuevo T(...)`: que `T` exista y no haya más argumentos que campos;
 - asignar TDA solo entre el mismo TDA; `nuevo` solo hacia una variable TDA;
 - no modificar una constante (asignación, compuesta, `++/--`, `leer`);
-- funciones: máximo **8 parámetros**, sin parámetros ni retorno de tipo TDA, arreglo o matriz.
+- funciones: máximo **8 parámetros**, sin parámetros ni retorno de tipo TDA, arreglo o matriz;
+- `desde`: la variable de control, el inicio, el límite y el paso deben ser **enteros**
+  (el ciclo compara y suma con aritmética entera; con un decimal daría basura);
+- un TDA no puede contenerse a sí mismo, ni directa ni indirectamente.
 
 Cada bloque `{ }` abre un ámbito nuevo y lo cierra al salir; el generador de
 código hace exactamente lo mismo.
@@ -130,7 +133,10 @@ se evalúa el derecho (así una llamada dentro del derecho no lo destruye):
 ```
 
 **Comparación** (`a > b`) → 0/1. `CMP`/`FCMP` fijan Z y N; `JL`, `JG`, `JZ`, `JNZ` deciden;
-`<=` y `>=` se obtienen invirtiendo `>` y `<`:
+`<=` y `>=` se obtienen invirtiendo `>` y `<`. Con decimales se usa `FCMP`, escrito con **tres
+operandos** (`FCMP $r0, $r11, $r12`; `$r0` es el `rd`, que `FCMP` no usa): el ensamblador solo
+trata `CMP` y `TEST` como instrucciones de dos fuentes, y la forma de dos operandos
+(`FCMP $r11, $r12`) se codifica como si comparara R12 contra R0.
 
 ```
         CMP $r11, $r12
@@ -268,6 +274,13 @@ La dirección de `p.y` es `LEA p` + `ADDI #8`, calculada al compilar:
 `leer x;` emite `IN` (el emulador lee un entero); si `x` es decimal el valor leído se
 convierte con `ITOF`.
 
+### 3.6 Datos globales
+
+Las funciones se generan **antes** que el cuerpo del programa, así que las variables,
+constantes, arreglos, matrices y TDA globales se **declaran y reservan antes de generar
+las funciones**; su código de inicialización (`STORE`) se emite después, en su sitio, dentro
+del programa principal. Sin esto una función no podía ver las globales.
+
 ---
 
 ## 4. Traza completa: Euclides
@@ -341,16 +354,17 @@ La traza de valores es la de `PRUEBAS.md` (a=48,b=36 → a=12 → b=24 → b=12 
 | Recursión | ~120 niveles para una función de un parámetro (la pila de 4 KB choca con el código; **falla sin salida**, no con un error). Cada nivel consume 8 bytes por cada posición salvada más los temporales de la expresión. |
 | Variables locales de una función | Solo los **escalares** y parámetros se salvan entre activaciones; arreglos, matrices y TDA locales son compartidos por todas las activaciones. |
 | Parámetros | Máximo 8; no se admiten parámetros ni retorno de tipo TDA, arreglo o matriz (error semántico explícito). |
-| `mostrar` | Solo enteros, lógicos y decimales: el emulador solo tiene los puertos 0 y 1. Cadenas y caracteres no se pueden imprimir. |
+| `mostrar` | Solo enteros, lógicos y decimales: el emulador solo tiene los puertos 0 y 1. Una cadena compila con un **aviso** y se evalúa como 0; los caracteres se muestran como su código. |
 | Inicializadores de arreglo (`= {1, 2, 3}`) | No soportados: el parser toma `{expr}` como una dirección de memoria. |
 | `leer` | El emulador lee un entero; hacia un `decimal` se convierte con `ITOF`. |
 | `nuevo` | No hay *heap*: solo construye sobre una variable TDA. Si sus argumentos leen la propia variable destino (`p = nuevo Punto(p.y, p.x)`) ven valores ya modificados. |
 | Valores por defecto de campos | No se aplican a los elementos de un arreglo de TDA. |
 | `desde` | La variable de control es entera; si el paso es una expresión se evalúa dos veces por vuelta. |
-| Tamaño del programa | Código + datos deben caber en la RAM de 4 KB junto con la pila (con base `0x200`, unos 3.5 KB). |
+| Tamaño del programa | Código + datos deben caber en la RAM de 4 KB junto con la pila (con base `0x200`, unos 3.5 KB). Una sentencia simple como `mostrar a + b * 2;` ocupa unos 48 bytes, o sea unas 70 sentencias; si no cabe, el enlazador lo informa (`el modulo no cabe en RAM`). |
 | `romper` | Fuera de un ciclo o `segun` se ignora sin avisar. |
 | `segun` | No hay "caída" entre casos: cada caso termina saltando al final. |
-| Gramática | Bison informa 14 conflictos *shift/reduce* en `comp2_parser.y` (ya estaban en el parser base). |
+| Gramática | Bison informa 14 conflictos *shift/reduce* en `comp2_parser.y` (ya estaban en el parser base). `%error-verbose` reemplaza a `%define parse.error verbose` para compilar con el Bison 2.3 de macOS; en Bison 3.x solo da un aviso de obsoleto. |
+| Ensamblador (fuera de esta parte) | (1) `FCMP` con dos operandos se codifica mal (ver 3.2); el generador lo evita con tres operandos, pero conviene corregir `ensamblador.l` agregando `0x0067` junto a `CMP`/`TEST`. (2) Con programas de miles de instrucciones (unas 600 sentencias) el ensamblador se cae con *Bus error*; con tamaños que caben en la RAM funciona. |
 
 ---
 
@@ -358,7 +372,8 @@ La traza de valores es la de `PRUEBAS.md` (a=48,b=36 → a=12 → b=24 → b=12 
 
 ```bash
 make                       # compila todo (requiere flex, bison, g++, make)
-make tests                 # 23 pruebas: 16 programas con salida esperada + 7 negativos
+make tests                 # 29 pruebas: 20 programas con salida esperada + 9 negativos
+make bateria               # 46 casos (30 programas y 16 errores) con resultados calculados en Python
 tests/run.sh factorial_rec # una sola
 ./spry.sh ejemplos/tda_avanzado.spry -b 0x200 -q   # compilar y ejecutar un programa
 ./02-compilador/fase2/spryc ejemplos/euclides.spry -o euclides.asm   # solo el compilador
@@ -377,5 +392,14 @@ sin dejar un `.asm`.
 | `segun_multi` | `segun` anidado y en más de un ámbito |
 | `llamada_decimal` | Promoción entero → decimal en argumentos y en `retornar` |
 | `literales_grandes` | Constantes enteras fuera del inmediato de 16 bits |
+| `comparaciones_decimales`, `comparaciones_mixtas` | Los 6 operadores de comparación con decimales (negativos incluidos) y mezclando entero y decimal |
+| `globales_en_funciones` | Variables, constantes y arreglos globales usados desde funciones y procedimientos |
+| `segun_expresiones` | `segun` con expresiones aritméticas como valor de `caso` |
 | `tda_punto`, `tda_avanzado` | TDA: campos, `nuevo`, copia, anidados, arreglos de TDA, valores por defecto |
-| `negativos/*` | `tda_parametro`, `mas_de_8_parametros`, `campo_inexistente`, `args_incorrectos`, `modificar_constante`, `nuevo_suelto`, `tda_incompatible` |
+| `negativos/*` | `tda_parametro`, `mas_de_8_parametros`, `campo_inexistente`, `args_incorrectos`, `modificar_constante`, `nuevo_suelto`, `tda_incompatible`, `tda_ciclico`, `desde_decimal` |
+
+`tests/bateria.py` (`make bateria`) agrega 30 programas de uso normal —recursión mutua,
+Ackermann, Torres de Hanoi, ordenamiento burbuja, producto de matrices, raíz por Newton,
+estadística con decimales, Collatz y primos, `leer` por entrada estándar, TDA anidados y
+arreglos de TDA— y 16 programas con errores que el compilador debe rechazar. Sus resultados
+esperados se calculan en Python, no se copian de la salida del compilador.
