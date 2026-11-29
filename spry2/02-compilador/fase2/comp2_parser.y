@@ -33,7 +33,7 @@ static Nodo* g_tmp_most = nullptr;
 static Nodo* add(Nodo* p, Nodo* h) { if (h) p->hijos.push_back(h); return p; }
 %}
 
-%define parse.error verbose
+%error-verbose
 
 %union {
     long    ival;

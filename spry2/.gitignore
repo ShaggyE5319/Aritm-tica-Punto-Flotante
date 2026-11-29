@@ -1,0 +1,13 @@
+# Artefactos de build (se regeneran con `make`)
+*.lex.c
+*.tab.c
+*.tab.h
+01-preprocesador/preprocesador
+02-compilador/lexico
+02-compilador/compilador
+02-compilador/fase2/spryc
+03-ensamblador/ensamblador
+04-enlazador/enlazador
+05-emulador/emulador
+__pycache__/
+.DS_Store
