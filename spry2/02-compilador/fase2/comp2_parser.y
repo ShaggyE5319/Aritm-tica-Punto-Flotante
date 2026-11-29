@@ -41,6 +41,7 @@ static Nodo* add(Nodo* p, Nodo* h) { if (h) p->hijos.push_back(h); return p; }
     char*   sval;
     int     tipo;     /* TipoDato */
     Nodo*   nodo;
+    TipoInfo ti;      /* tipo + nombre (para tipos TDA definidos por el usuario) */
 }
 
 /* --- Tokens --- */
@@ -69,7 +70,7 @@ static Nodo* add(Nodo* p, Nodo* h) { if (h) p->hijos.push_back(h); return p; }
 %type <nodo> expr ternaria e_or e_and e_igual e_rel e_shift e_add e_mul e_unaria e_post
 %type <nodo> factor literal constructor
 %type <nodo> dim_tipo_opt init_opt
-%type <tipo> tipo
+%type <ti> tipo
 %type <sval> op_asign
 
 %%
@@ -122,13 +123,14 @@ declaracion
     ;
 
 tipo
-    : T_ENTERO   { $$ = TIPO_ENTERO; }
-    | T_DECIMAL  { $$ = TIPO_DECIMAL; }
-    | T_LOGICO   { $$ = TIPO_LOGICO; }
-    | T_CARACTER { $$ = TIPO_CARACTER; }
-    | T_CADENA   { $$ = TIPO_CADENA; }
-    | T_MEMORIA  { $$ = TIPO_MEMORIA; }
-    | ID         { $$ = TIPO_TDA; /* tipo definido por usuario */ }
+    : T_ENTERO   { $$.t = TIPO_ENTERO;   $$.n = nullptr; }
+    | T_DECIMAL  { $$.t = TIPO_DECIMAL;  $$.n = nullptr; }
+    | T_LOGICO   { $$.t = TIPO_LOGICO;   $$.n = nullptr; }
+    | T_CARACTER { $$.t = TIPO_CARACTER; $$.n = nullptr; }
+    | T_CADENA   { $$.t = TIPO_CADENA;   $$.n = nullptr; }
+    | T_MEMORIA  { $$.t = TIPO_MEMORIA;  $$.n = nullptr; }
+    | ID         { /* tipo definido por usuario: se conserva el nombre del TDA */
+                   $$.t = TIPO_TDA; $$.n = $1; }
     ;
 
 dim_tipo_opt
@@ -144,7 +146,8 @@ init_opt
 
 decl_var
     : tipo ID dim_tipo_opt init_opt ';'
-        { Nodo* d = nodo(N_DECL_VAR); d->tipo = (TipoDato)$1; d->sval = $2;
+        { Nodo* d = nodo(N_DECL_VAR); d->tipo = (TipoDato)$1.t; d->sval = $2;
+          if ($1.n) d->tipo_nombre = $1.n;
           d->linea = yylineno;
           if ($3) d->hijos.push_back($3); else d->hijos.push_back(nodo(N_LISTA));
           if ($4) d->hijos.push_back($4);
@@ -153,13 +156,15 @@ decl_var
 
 decl_const
     : CONSTANTE tipo ID '=' expr ';'
-        { Nodo* d = nodo(N_DECL_CONST); d->tipo = (TipoDato)$2; d->sval = $3;
+        { Nodo* d = nodo(N_DECL_CONST); d->tipo = (TipoDato)$2.t; d->sval = $3;
+          if ($2.n) d->tipo_nombre = $2.n;
           d->linea = yylineno; add(d, $5); $$ = d; }
     ;
 
 decl_arr
     : ARREGLO ID '[' expr ']' DE tipo init_opt ';'
-        { Nodo* d = nodo(N_DECL_ARR); d->sval = $2; d->tipo = (TipoDato)$7;
+        { Nodo* d = nodo(N_DECL_ARR); d->sval = $2; d->tipo = (TipoDato)$7.t;
+          if ($7.n) d->tipo_nombre = $7.n;
           d->linea = yylineno; add(d, $4);               /* [0] tamano */
           if ($8) add(d, $8);                             /* [1] init opc */
           $$ = d; }
@@ -167,7 +172,8 @@ decl_arr
 
 decl_mat
     : MATRIZ ID '[' expr ',' expr ']' DE tipo init_opt ';'
-        { Nodo* d = nodo(N_DECL_MAT); d->sval = $2; d->tipo = (TipoDato)$9;
+        { Nodo* d = nodo(N_DECL_MAT); d->sval = $2; d->tipo = (TipoDato)$9.t;
+          if ($9.n) d->tipo_nombre = $9.n;
           d->linea = yylineno; add(d, $4); add(d, $6);    /* filas, columnas */
           if ($10) add(d, $10);
           $$ = d; }
@@ -186,14 +192,19 @@ campo_tda_list
 
 campo_tda
     : tipo ID dim_tipo_opt init_opt ';'
-        { Nodo* c = nodo(N_CAMPO_TDA); c->tipo = (TipoDato)$1; c->sval = $2;
-          if ($3) c->hijos.push_back($3);
+        { Nodo* c = nodo(N_CAMPO_TDA); c->tipo = (TipoDato)$1.t; c->sval = $2;
+          if ($1.n) c->tipo_nombre = $1.n;
+          c->linea = yylineno;
+          /* hijos: [0] = dimensiones (N_LISTA, vacia si es escalar), [1] = valor inicial opc. */
+          if ($3) c->hijos.push_back($3); else c->hijos.push_back(nodo(N_LISTA));
+          if ($4) c->hijos.push_back($4);
           $$ = c; }
     ;
 
 decl_func
     : FUNCION ID '(' param_list_opt ')' ':' tipo bloque_sentencias
-        { Nodo* f = nodo(N_DECL_FUNC); f->sval = $2; f->tipo = (TipoDato)$7;
+        { Nodo* f = nodo(N_DECL_FUNC); f->sval = $2; f->tipo = (TipoDato)$7.t;
+          if ($7.n) f->tipo_nombre = $7.n;
           f->linea = yylineno; add(f, $4); add(f, $8); $$ = f; }
     | FUNCION ID '(' param_list_opt ')' bloque_sentencias
         { Nodo* f = nodo(N_DECL_FUNC); f->sval = $2; f->tipo = TIPO_VOID;
@@ -218,10 +229,14 @@ param_list
 
 param
     : tipo ID dim_tipo_opt
-        { Nodo* p = nodo(N_PARAM); p->tipo = (TipoDato)$1; p->sval = $2;
+        { Nodo* p = nodo(N_PARAM); p->tipo = (TipoDato)$1.t; p->sval = $2;
+          if ($1.n) p->tipo_nombre = $1.n;
+          p->linea = yylineno;
           if ($3) p->hijos.push_back($3); $$ = p; }
     | CONSTANTE tipo ID dim_tipo_opt
-        { Nodo* p = nodo(N_PARAM); p->tipo = (TipoDato)$2; p->sval = $3;
+        { Nodo* p = nodo(N_PARAM); p->tipo = (TipoDato)$2.t; p->sval = $3;
+          if ($2.n) p->tipo_nombre = $2.n;
+          p->linea = yylineno;
           if ($4) p->hijos.push_back($4); $$ = p; }
     ;
 
@@ -457,16 +472,16 @@ e_unaria
 e_post
     : factor                       { $$ = $1; }
     | e_post '[' expr ']'
-        { Nodo* n = nodo(N_INDICE); add(n,$1); add(n,$3); $$ = n; }
+        { Nodo* n = nodo(N_INDICE); n->linea = yylineno; add(n,$1); add(n,$3); $$ = n; }
     | e_post '.' ID
-        { Nodo* n = nodo(N_CAMPO); n->sval = $3; add(n,$1); $$ = n; }
+        { Nodo* n = nodo(N_CAMPO); n->sval = $3; n->linea = yylineno; add(n,$1); $$ = n; }
     | e_post INC
         { Nodo* n = nodo(N_POSTINC); add(n,$1); $$ = n; }
     | e_post DEC
         { Nodo* n = nodo(N_POSTDEC); add(n,$1); $$ = n; }
     | e_post '(' lista_arg_opt ')'
         { /* llamada a funcion sobre un identificador */
-          Nodo* n = nodo(N_LLAMADA);
+          Nodo* n = nodo(N_LLAMADA); n->linea = yylineno;
           if ($1->clase == N_ID) n->sval = $1->sval; else n->sval = "?";
           for (auto h : $3->hijos) n->hijos.push_back(h); $$ = n; }
     ;
@@ -489,8 +504,10 @@ factor
     ;
 
 constructor
-    : NUEVO ID                        { Nodo* n = nodo(N_NUEVO); n->sval = $2; $$ = n; }
+    : NUEVO ID                        { Nodo* n = nodo(N_NUEVO); n->sval = $2;
+                                        n->linea = yylineno; $$ = n; }
     | NUEVO ID '(' lista_arg_opt ')'  { Nodo* n = nodo(N_NUEVO); n->sval = $2;
+                                        n->linea = yylineno;
                                         for (auto h : $4->hijos) n->hijos.push_back(h); $$ = n; }
     ;
 

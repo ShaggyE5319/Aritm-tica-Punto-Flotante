@@ -16,6 +16,13 @@ enum TipoDato {
     TIPO_CADENA, TIPO_MEMORIA, TIPO_VOID, TIPO_TDA, TIPO_ERROR
 };
 
+/* Valor semantico de la regla 'tipo' del parser: el tipo y, si es un tipo
+ * definido por el usuario (TDA), el nombre. Es POD para poder ir en %union. */
+struct TipoInfo {
+    int   t;   /* TipoDato */
+    char* n;   /* nombre del TDA, o nullptr para los tipos primitivos */
+};
+
 /* --- Clases de nodo del AST --- */
 enum NodoClase {
     /* expresiones */
