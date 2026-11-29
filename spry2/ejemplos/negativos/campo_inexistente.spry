@@ -1,0 +1,11 @@
+// Acceder a un campo que el TDA no declara es un error semantico.
+tda Punto {
+    decimal x;
+    decimal y;
+};
+
+programa CampoInexistente;
+inicio
+    Punto p;
+    p.z = 1.0;
+fin CampoInexistente;

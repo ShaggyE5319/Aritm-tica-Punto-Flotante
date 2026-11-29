@@ -1,0 +1,9 @@
+// Llamar a una funcion con otra cantidad de argumentos es un error semantico.
+funcion suma(entero a, entero b) : entero {
+    retornar a + b;
+}
+
+programa ArgsIncorrectos;
+inicio
+    mostrar suma(1);
+fin ArgsIncorrectos;

@@ -1,0 +1,6 @@
+// Una constante no puede modificarse (ni con asignacion, ni compuesta, ni con ++).
+programa ModConst;
+inicio
+    constante entero MAX = 10;
+    MAX = 20;
+fin ModConst;

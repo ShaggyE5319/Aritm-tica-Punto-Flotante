@@ -1,0 +1,14 @@
+// Un TDA como parametro no esta soportado: debe rechazarse con un mensaje claro.
+tda Punto {
+    decimal x;
+    decimal y;
+};
+
+funcion f(Punto p) : entero {
+    retornar 1;
+}
+
+programa TdaParam;
+inicio
+    mostrar 1;
+fin TdaParam;
