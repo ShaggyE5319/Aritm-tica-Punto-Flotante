@@ -78,6 +78,7 @@ const char* nombre_tipo(TipoDato t);
 
 /* fases posteriores */
 void analizar_semantica(Nodo* raiz);
-void generar_codigo(Nodo* raiz, FILE* out, const char* fuente);
+/* devuelve el numero de errores del generador (0 = el .asm es valido) */
+int generar_codigo(Nodo* raiz, FILE* out, const char* fuente);
 
 #endif

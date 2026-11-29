@@ -1,0 +1,18 @@
+// ============================================================
+// Recursion binaria: Fibonacci. fib(n-1) + fib(n-2) exige que el
+// resultado parcial y los parametros sobrevivan a cada llamada.
+// fib(10) = 55, fib(1) = 1, fib(0) = 0
+// ============================================================
+funcion fib(entero n) : entero {
+    si (n < 2) {
+        retornar n;
+    }
+    retornar fib(n - 1) + fib(n - 2);
+}
+
+programa FibRec;
+inicio
+    mostrar fib(10);
+    mostrar fib(1);
+    mostrar fib(0);
+fin FibRec;

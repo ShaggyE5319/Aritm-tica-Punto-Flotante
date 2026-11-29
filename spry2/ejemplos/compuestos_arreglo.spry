@@ -1,0 +1,29 @@
+// ============================================================
+// Asignacion compuesta (+= -= *= /= %=) e incremento sobre elementos
+// de arreglo y matriz. El operador NO debe perderse al indexar.
+// ============================================================
+programa Compuestos;
+inicio
+    arreglo a[4] de entero;
+    matriz m[2, 2] de entero;
+    entero i;
+
+    desde i = 0 hasta 3 {
+        a[i] = i + 1;          // 1 2 3 4
+    }
+    a[2] += 10;                // 13
+    a[3] *= 5;                 // 20
+    a[0] -= 1;                 // 0
+    a[1] /= 2;                 // 1
+    a[1] %= 5;                 // 1
+    mostrar a[0], a[1], a[2], a[3];
+
+    m[0][0] = 3;
+    m[1][1] = 4;
+    m[1][1] *= m[0][0];        // 12
+    m[0][0] += 7;              // 10
+    mostrar m[0][0], m[1][1];
+
+    a[1]++;                    // 2
+    mostrar a[1];
+fin Compuestos;

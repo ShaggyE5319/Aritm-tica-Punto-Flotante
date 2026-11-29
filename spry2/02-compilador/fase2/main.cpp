@@ -44,8 +44,14 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "[COMP] 3) generacion de codigo ensamblador...\n");
     FILE* out = out_path ? fopen(out_path, "w") : stdout;
     if (!out) { std::fprintf(stderr, "[COMP] no se pudo abrir salida\n"); return 1; }
-    generar_codigo(g_raiz, out, in_path ? in_path : "<stdin>");
+    int errores_cg = generar_codigo(g_raiz, out, in_path ? in_path : "<stdin>");
     if (out != stdout) fclose(out);
+    if (errores_cg > 0) {
+        /* no se deja un .asm a medias: el pipeline no debe ensamblarlo */
+        if (out_path) remove(out_path);
+        std::fprintf(stderr, "[COMP] abortado: %d error(es) en la generacion de codigo.\n", errores_cg);
+        return 1;
+    }
 
     std::fprintf(stderr, "[COMP] OK: compilacion completada.\n");
     if (in_path) fclose(yyin);

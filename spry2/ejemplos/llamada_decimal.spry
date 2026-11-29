@@ -1,0 +1,18 @@
+// ============================================================
+// Promocion entero -> decimal en argumentos y en 'retornar'.
+// media(3, 4) recibe enteros pero sus parametros son decimal.
+// ============================================================
+funcion media(decimal a, decimal b) : decimal {
+    retornar (a + b) / 2;
+}
+
+funcion doble(entero n) : decimal {
+    retornar n * 2;            // entero devuelto por una funcion decimal
+}
+
+programa LlamadaDecimal;
+inicio
+    mostrar media(3, 4);       // 3.5
+    mostrar media(1.0, 2);     // 1.5
+    mostrar doble(5);          // 10 (como real)
+fin LlamadaDecimal;

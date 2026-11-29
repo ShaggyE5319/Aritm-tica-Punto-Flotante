@@ -1,0 +1,24 @@
+// ============================================================
+// 'desde' con paso negativo, paso mayor que 1 y paso dinamico.
+// El sentido de la comparacion depende del signo del paso.
+// ============================================================
+programa DesdeDesc;
+inicio
+    entero i;
+    entero suma = 0;
+    entero p = -2;
+
+    desde i = 5 hasta 1 paso -1 {      // 5 4 3 2 1
+        suma += i;
+        mostrar i;
+    }
+    mostrar suma;                      // 15
+
+    desde i = 0 hasta 10 paso 5 {      // 0 5 10
+        mostrar i;
+    }
+
+    desde i = 6 hasta 0 paso p {       // 6 4 2 0  (paso en una variable)
+        mostrar i;
+    }
+fin DesdeDesc;

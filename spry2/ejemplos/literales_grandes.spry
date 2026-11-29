@@ -1,0 +1,15 @@
+// ============================================================
+// Constantes enteras que NO caben en el inmediato de 16 bits sin signo
+// de LDI (0..65535). Antes se truncaban en silencio; ahora se guardan en
+// la zona de datos y se cargan con LOAD.
+// ============================================================
+programa Grandes;
+inicio
+    entero a = 100000;
+    entero b = 70000 + 1;
+    mostrar a;                 // 100000
+    mostrar b;                 // 70001
+    mostrar 65535;             // el maximo que aun cabe en LDI
+    mostrar 65536;             // el primero que no cabe
+    mostrar 0x7FFFFFFF;        // 2147483647
+fin Grandes;

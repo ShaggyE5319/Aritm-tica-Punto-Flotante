@@ -6,16 +6,30 @@
  *
  * Convencion (igual que la fase 1, ya validada):
  *  - El resultado de toda expresion queda en R15 (ACC).
- *  - Temporales: R11 y R12 (NO se usa R13=SP ni R14=LR).
+ *  - Temporales: R11 y R12 (R10 como auxiliar de ++/--). R13=SP y
+ *    R14=LR no se tocan salvo por PUSH/POP/CALL/RET.
  *  - Variables/arreglos/matrices viven en RAM como palabras de
  *    64 bits, accedidas por ETIQUETA (LOAD/STORE/LEA) para que el
  *    enlazador las relocalice.
  *  - Decimales: aritmetica IEEE-754 con instrucciones FPU; los
  *    enteros se promueven con ITOF cuando el otro operando es real.
+ *  - Constantes enteras que no caben en el inmediato de 16 bits sin
+ *    signo de LDI se guardan en la zona de datos y se cargan con LOAD.
+ *
+ * Direcciones: gen_addr() deja en R15 la DIRECCION de cualquier valor
+ * asignable (variable, a[i], m[i][j], ...). Lectura, asignacion,
+ * asignacion compuesta, ++/-- y 'leer' comparten ese mismo camino.
+ *
+ * Funciones y recursion: el ISA no tiene direccionamiento base+desplazamiento,
+ * asi que los parametros y las variables locales escalares siguen siendo
+ * posiciones fijas de RAM. Para que la recursion funcione, cada activacion
+ * GUARDA EN LA PILA los valores que tenian esas posiciones al entrar y los
+ * RESTAURA al salir (ver gen_decl, N_DECL_FUNC).
  *
  * Estas son las ACCIONES SEMANTICAS que materializan el programa.
  * ============================================================ */
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 #include <map>
@@ -28,13 +42,28 @@ static std::vector<std::string> funciones; /* codigo de funciones/procs */
 static TablaSimbolos tabla;
 static int etq = 0;
 static std::string etiqueta_romper;     /* destino del 'romper' actual */
-static bool en_funcion = false;
 static std::string* destino_actual = &codigo;
+static int g_errores_cg = 0;
+
+/* funcion que se esta generando (nullptr = programa principal) */
+struct Funcion {
+    std::string nombre;
+    std::string lbl_lr;                 /* posicion donde se guarda LR */
+    std::string lbl_fin;                /* epilogo: restaura y hace RET */
+    TipoDato    tipo_ret = TIPO_VOID;
+    std::vector<std::string> estaticos; /* posiciones a salvar en la pila */
+};
+static Funcion* g_func = nullptr;
 
 static std::string nueva_etq(const char* p) { return std::string("L_")+p+"_"+std::to_string(etq++); }
 static void emit(const std::string& s)       { *destino_actual += "        " + s + "\n"; }
-static void emit_raw(const std::string& s)    { *destino_actual += s + "\n"; }
 static void emit_lbl(const std::string& l)    { *destino_actual += l + ":\n"; }
+
+/* error del generador: se cuenta y el compilador aborta sin dejar .asm */
+static void cg_err(int linea, const std::string& m) {
+    g_errores_cg++;
+    std::fprintf(stderr, "[CODEGEN] error (linea %d): %s\n", linea, m.c_str());
+}
 
 static bool es_real(TipoDato t) { return t == TIPO_DECIMAL; }
 
@@ -47,24 +76,68 @@ static void reservar_espacio(const std::string& etiqueta, int palabras) {
     datos.push_back(etiqueta + ":  .space " + std::to_string(palabras));
 }
 
+/* palabras de 64 bits que ocupa un valor del tipo dado */
+static int palabras_de(TipoDato t, const std::string& tn, int linea) {
+    (void)tn;
+    if (t == TIPO_TDA) { cg_err(linea, "los TDA aun no estan soportados por el generador"); return 1; }
+    return 1;
+}
+
 /* --- declaracion de simbolos con etiquetas de datos --- */
 static Simbolo* declarar(const std::string& nombre, TipoDato tipo, Clase clase,
-                         int longitud=0, int filas=0, int cols=0) {
+                         int longitud=0, int filas=0, int cols=0,
+                         const std::string& tnombre="") {
     Simbolo s; s.nombre=nombre; s.tipo=tipo; s.clase=clase;
-    s.longitud=longitud; s.filas=filas; s.columnas=cols;
+    s.longitud=longitud; s.filas=filas; s.columnas=cols; s.tipo_nombre=tnombre;
     s.etiqueta = "var_" + nombre + "_" + std::to_string(etq++);
     tabla.declarar(s);
+    /* dentro de una funcion, las posiciones escalares se salvan/restauran
+     * en cada activacion para que la recursion no pise a la llamadora */
+    if (g_func && tipo != TIPO_TDA &&
+        (clase == C_VARIABLE || clase == C_PARAMETRO || clase == C_CONSTANTE))
+        g_func->estaticos.push_back(s.etiqueta);
     return tabla.buscar(nombre);
 }
+
+/* Descripcion de lo que "es" un valor asignable: su tipo y las dimensiones
+ * que aun le quedan por indexar (m[i] de una matriz 3x3 tiene dims={3}). */
+struct LV {
+    TipoDato         tipo = TIPO_ERROR;
+    std::string      tn;       /* nombre del TDA, si aplica */
+    std::vector<int> dims;
+};
 
 /* forward */
 static void gen_expr(Nodo* n);      /* deja resultado en R15 */
 static void gen_sent(Nodo* n);
-static void gen_lvalue_dir(Nodo* n, TipoDato& tipo_elem); /* deja DIRECCION en R15 */
+static LV   gen_addr(Nodo* n);      /* deja DIRECCION en R15 */
 
 /* ------------------------------------------------------------
  * Expresiones
  * ------------------------------------------------------------ */
+
+/* entero a R15; si no cabe en el inmediato de 16 bits sin signo, va por memoria */
+static void gen_lit_ent(long v) {
+    if (v >= 0 && v <= 0xFFFF) {
+        emit("LDI $r15, #" + std::to_string(v));
+        return;
+    }
+    char buf[64];
+    std::string c = "iconst_" + std::to_string(etq++);
+    std::snprintf(buf, sizeof(buf), "%s:  .word 0x%016llX", c.c_str(), (unsigned long long)v);
+    datos.push_back(std::string(buf) + "   ; " + std::to_string(v));
+    emit("LOAD $r15, " + c + "   ; entero " + std::to_string(v));
+}
+
+/* R15 = R11 <op> R12 (la promocion a real ya se hizo) */
+static void emit_op_arit(char o, bool real) {
+    if      (o=='+') emit(real? "FADD $r15,$r11,$r12" : "ADD $r15,$r11,$r12");
+    else if (o=='-') emit(real? "FSUB $r15,$r11,$r12" : "SUB $r15,$r11,$r12");
+    else if (o=='*') emit(real? "FMUL $r15,$r11,$r12" : "MUL $r15,$r11,$r12");
+    else if (o=='/') emit(real? "FDIV $r15,$r11,$r12" : "DIV $r15,$r11,$r12");
+    else if (o=='%') emit("MOD $r15,$r11,$r12");
+}
+
 static void gen_binop(Nodo* n) {
     const std::string& op = n->sval;
 
@@ -138,11 +211,7 @@ static void gen_binop(Nodo* n) {
     }
 
     /* aritmetica / bits */
-    if (op=="+") emit(real? "FADD $r15,$r11,$r12" : "ADD $r15,$r11,$r12");
-    else if (op=="-") emit(real? "FSUB $r15,$r11,$r12" : "SUB $r15,$r11,$r12");
-    else if (op=="*") emit(real? "FMUL $r15,$r11,$r12" : "MUL $r15,$r11,$r12");
-    else if (op=="/") emit(real? "FDIV $r15,$r11,$r12" : "DIV $r15,$r11,$r12");
-    else if (op=="%") emit("MOD $r15,$r11,$r12");
+    if (op=="+" || op=="-" || op=="*" || op=="/" || op=="%") emit_op_arit(op[0], real);
     else if (op=="<<") emit("SHL $r15,$r11,$r12");
     else if (op==">>") emit("SHR $r15,$r11,$r12");
 }
@@ -151,7 +220,7 @@ static void gen_expr(Nodo* n) {
     if (!n) return;
     switch (n->clase) {
         case N_LIT_ENT:
-            emit("LDI $r15, #" + std::to_string(n->ival));
+            gen_lit_ent(n->ival);
             break;
         case N_LIT_BOOL:
             emit("LDI $r15, #" + std::to_string(n->ival));
@@ -179,18 +248,12 @@ static void gen_expr(Nodo* n) {
             else   emit("LDI  $r15, #0            ; ??? " + n->sval);
             break;
         }
-        case N_INDICE: {
-            TipoDato te;
-            gen_lvalue_dir(n, te);           /* direccion -> R15 */
+        case N_INDICE:
+        case N_INDICE2:
+        case N_CAMPO: {
+            gen_addr(n);                     /* direccion -> R15 */
             emit("MOV   $r11, $r15");
             emit("LOADA $r15, $r11           ; cargar elemento");
-            break;
-        }
-        case N_INDICE2: {
-            TipoDato te;
-            gen_lvalue_dir(n, te);
-            emit("MOV   $r11, $r15");
-            emit("LOADA $r15, $r11           ; cargar elemento matriz");
             break;
         }
         case N_BINOP: gen_binop(n); break;
@@ -213,32 +276,65 @@ static void gen_expr(Nodo* n) {
             break;
         }
         case N_TERNARIO: {
+            /* si las ramas difieren (entero/decimal) la entera se promueve */
+            bool real = es_real(n->tipo);
             std::string lelse=nueva_etq("ter_e"), lfin=nueva_etq("ter_x");
             gen_expr(n->hijos[0]);
             emit("LDI $r11,#0"); emit("CMP $r15,$r11"); emit("JZ "+lelse);
-            gen_expr(n->hijos[1]); emit("JMP "+lfin);
-            emit_lbl(lelse); gen_expr(n->hijos[2]);
+            gen_expr(n->hijos[1]);
+            if (real && !es_real(n->hijos[1]->tipo)) emit("ITOF $r15,$r15,$r15");
+            emit("JMP "+lfin);
+            emit_lbl(lelse);
+            gen_expr(n->hijos[2]);
+            if (real && !es_real(n->hijos[2]->tipo)) emit("ITOF $r15,$r15,$r15");
             emit_lbl(lfin);
             break;
         }
         case N_POSTINC: case N_POSTDEC: {
+            /* postfijo: el valor de la expresion es el ANTERIOR al cambio */
             Nodo* v = n->hijos[0];
-            Simbolo* s = (v->clase==N_ID)? tabla.buscar(v->sval) : nullptr;
-            if (s) {
-                emit("LOAD $r15, " + s->etiqueta);
-                emit(n->clase==N_POSTINC? "INC $r15":"DEC $r15");
-                emit("STORE $r15, " + s->etiqueta);
+            bool inc = (n->clase == N_POSTINC);
+            bool real = es_real(n->tipo);
+            Simbolo* s = (v->clase == N_ID) ? tabla.buscar(v->sval) : nullptr;
+            if (s && (s->clase == C_VARIABLE || s->clase == C_PARAMETRO)) {
+                emit("LOAD $r15, " + s->etiqueta + "   ; valor anterior");
+                emit("MOV  $r11, $r15");
+                if (real) {
+                    emit("FLDI $r10, #1000          ; 1.0");
+                    emit(inc ? "FADD $r11,$r11,$r10" : "FSUB $r11,$r11,$r10");
+                } else emit(inc ? "INC $r11" : "DEC $r11");
+                emit("STORE $r11, " + s->etiqueta);
+            } else {
+                gen_addr(v);                       /* direccion -> R15 */
+                emit("MOV   $r12, $r15           ; direccion");
+                emit("LOADA $r15, $r12           ; valor anterior");
+                emit("MOV   $r11, $r15");
+                if (real) {
+                    emit("FLDI $r10, #1000          ; 1.0");
+                    emit(inc ? "FADD $r11,$r11,$r10" : "FSUB $r11,$r11,$r10");
+                } else emit(inc ? "INC $r11" : "DEC $r11");
+                emit("STORER $r11, $r12");
             }
             break;
         }
         case N_LLAMADA: {
             /* Convenio de llamada:
-             *  - el llamador apila los argumentos de izquierda a derecha,
+             *  - el llamador apila los argumentos de izquierda a derecha
+             *    (promoviendo entero -> decimal si el parametro es decimal),
              *  - CALL guarda la direccion de retorno en R14 (LR),
              *  - la funcion (en su prologo) saca los argumentos de la pila,
              *  - el resultado se devuelve en R15 (ACC).
              * La funcion limpia sus propios argumentos; el llamador no. */
-            for (auto a : n->hijos) { gen_expr(a); emit("PUSH $r15"); }
+            Simbolo* s = tabla.buscar(n->sval);
+            size_t i = 0;
+            for (auto a : n->hijos) {
+                gen_expr(a);
+                if (s && i < s->parametros.size() &&
+                    s->parametros[i].tipo == TIPO_DECIMAL && !es_real(a->tipo))
+                    emit("ITOF $r15,$r15,$r15   ; argumento entero -> decimal");
+                emit("PUSH $r15");
+                i++;
+            }
             emit("CALL func_" + n->sval + "   ; llamar " + n->sval);
             /* el valor de retorno queda en R15 */
             break;
@@ -248,124 +344,193 @@ static void gen_expr(Nodo* n) {
             gen_expr(n->hijos[0]);
             break;
         }
+        case N_NUEVO:
+            cg_err(n->linea, "'nuevo' solo se admite como inicializador o asignacion de una variable TDA");
+            emit("LDI $r15, #0");
+            break;
         default:
             emit("LDI $r15, #0");
             break;
     }
 }
 
-/* deja en R15 la DIRECCION de un lvalue (indice de arreglo/matriz). */
-static void gen_lvalue_dir(Nodo* n, TipoDato& tipo_elem) {
-    /* acceso a matriz escrito como m[i][j] en expresion:
-     *   N_INDICE( N_INDICE(N_ID m, i), j )  -> tratar como matriz 2D */
-    if (n->clase == N_INDICE && n->sval.empty() &&
-        !n->hijos.empty() && n->hijos[0]->clase == N_INDICE &&
-        n->hijos[0]->sval.empty() && n->hijos[0]->hijos.size() == 2 &&
-        n->hijos[0]->hijos[0]->clase == N_ID) {
-        Nodo* base = n->hijos[0];
-        std::string nombre = base->hijos[0]->sval;
-        Simbolo* s = tabla.buscar(nombre);
-        if (s && s->clase == C_MATRIZ) {
-            tipo_elem = s->tipo;
-            int cols = s->columnas;
-            gen_expr(base->hijos[1]);            /* fila -> R15 */
-            emit("MULI $r15, $r15, #" + std::to_string(cols) + "   ; fila*cols");
-            emit("PUSH $r15");
-            gen_expr(n->hijos[1]);               /* col -> R15 */
-            emit("POP  $r11");
-            emit("ADD  $r15, $r11, $r15      ; fila*cols+col");
-            emit("MULI $r15, $r15, #8        ; *8 bytes");
-            emit("LEA  $r11, " + s->etiqueta);
-            emit("ADD  $r15, $r11, $r15      ; dir elemento matriz " + nombre);
-            return;
-        }
+/* ------------------------------------------------------------
+ * Direcciones de valores asignables
+ * ------------------------------------------------------------ */
+
+/* palabras que ocupa cada elemento al indexar la primera dimension de 'l' */
+static int paso_indexacion(const LV& l, int linea) {
+    int p = palabras_de(l.tipo, l.tn, linea);
+    for (size_t i = 1; i < l.dims.size(); i++) p *= l.dims[i];
+    return p;
+}
+
+/* R15 = direccion base de 'l'; deja en R15 la direccion de l[idx] */
+static void indexar(LV& l, Nodo* idx, int linea) {
+    if (l.dims.empty()) {
+        cg_err(linea, "se indexa algo que no es un arreglo ni una matriz");
+        return;
     }
-    if (n->clase == N_INDICE) {
-        /* nombre e indice: la forma de 'destino' trae sval + hijos[0]=indice;
-         * la forma de expresion (e_post) trae hijos[0]=base(N_ID), hijos[1]=indice. */
-        std::string nombre; Nodo* idx;
-        if (!n->sval.empty()) { nombre = n->sval; idx = n->hijos[0]; }
-        else { nombre = n->hijos[0]->sval; idx = n->hijos[1]; }
-        Simbolo* s = tabla.buscar(nombre);
-        tipo_elem = s? s->tipo : TIPO_ENTERO;
-        gen_expr(idx);                         /* indice -> R15 */
-        emit("MULI $r15, $r15, #8        ; indice*8");
-        emit("LEA  $r11, " + (s? s->etiqueta : nombre) + "   ; base " + nombre);
-        emit("ADD  $r15, $r11, $r15      ; direccion del elemento");
-    } else if (n->clase == N_INDICE2) {
-        Simbolo* s = tabla.buscar(n->sval);
-        tipo_elem = s? s->tipo : TIPO_ENTERO;
-        int cols = s? s->columnas : 1;
-        /* offset = (fila*cols + col) * 8 */
-        gen_expr(n->hijos[0]);                 /* fila -> R15 */
-        emit("MULI $r15, $r15, #" + std::to_string(cols) + "   ; fila*cols");
-        emit("PUSH $r15");
-        gen_expr(n->hijos[1]);                 /* col -> R15 */
-        emit("POP  $r11");
-        emit("ADD  $r15, $r11, $r15      ; fila*cols+col");
-        emit("MULI $r15, $r15, #8        ; *8 bytes");
-        emit("LEA  $r11, " + (s? s->etiqueta : n->sval));
-        emit("ADD  $r15, $r11, $r15      ; direccion elemento matriz");
-    } else {
-        tipo_elem = TIPO_ENTERO;
-        emit("LDI $r15, #0");
+    int paso = paso_indexacion(l, linea);
+    emit("PUSH $r15                  ; direccion base");
+    gen_expr(idx);                              /* indice -> R15 */
+    emit("MULI $r15, $r15, #" + std::to_string(paso * 8) + "   ; indice*tamano");
+    emit("POP  $r11");
+    emit("ADD  $r15, $r11, $r15      ; base + desplazamiento");
+    l.dims.erase(l.dims.begin());
+}
+
+static LV gen_addr(Nodo* n) {
+    LV l;
+    switch (n->clase) {
+        case N_ID: {
+            Simbolo* s = tabla.buscar(n->sval);
+            if (!s) {
+                cg_err(n->linea, "identificador no declarado: " + n->sval);
+                emit("LDI $r15, #0");
+                return l;
+            }
+            emit("LEA  $r15, " + s->etiqueta + "   ; &" + n->sval);
+            l.tipo = s->tipo; l.tn = s->tipo_nombre;
+            if (s->clase == C_ARREGLO)      l.dims = { s->longitud };
+            else if (s->clase == C_MATRIZ)  l.dims = { s->filas, s->columnas };
+            return l;
+        }
+        case N_INDICE: {
+            if (!n->sval.empty()) {            /* forma de destino: ID[expr] */
+                Nodo base(N_ID); base.sval = n->sval; base.linea = n->linea;
+                l = gen_addr(&base);
+                indexar(l, n->hijos[0], n->linea);
+            } else {                           /* forma postfija: expr[expr] */
+                l = gen_addr(n->hijos[0]);
+                indexar(l, n->hijos[1], n->linea);
+            }
+            return l;
+        }
+        case N_INDICE2: {                      /* ID[expr][expr] */
+            Nodo base(N_ID); base.sval = n->sval; base.linea = n->linea;
+            l = gen_addr(&base);
+            indexar(l, n->hijos[0], n->linea);
+            indexar(l, n->hijos[1], n->linea);
+            return l;
+        }
+        case N_CAMPO:
+            cg_err(n->linea, "el acceso a campos de un TDA aun no esta soportado por el generador");
+            emit("LDI $r15, #0");
+            return l;
+        default:
+            cg_err(n->linea, "la expresion no es un valor asignable (no tiene direccion)");
+            emit("LDI $r15, #0");
+            return l;
     }
 }
 
 /* ------------------------------------------------------------
  * Sentencias
  * ------------------------------------------------------------ */
+static bool es_escalar_simple(Simbolo* s) {
+    return s && s->tipo != TIPO_TDA &&
+           (s->clase == C_VARIABLE || s->clase == C_PARAMETRO || s->clase == C_CONSTANTE);
+}
+
 static void gen_asign(Nodo* n) {
     Nodo* dest = n->hijos[0];
     Nodo* val  = n->hijos[1];
     const std::string& op = n->sval;
 
-    /* destino escalar */
+    /* destino escalar simple (camino rapido: LOAD/STORE por etiqueta) */
     if (dest->clase == N_ID) {
         Simbolo* s = tabla.buscar(dest->sval);
-        if (!s) { emit("; destino no declarado"); return; }
-        if (op == "=") {
-            gen_expr(val);
-            if (s->tipo==TIPO_DECIMAL && !es_real(val->tipo)) emit("ITOF $r15,$r15,$r15");
-            emit("STORE $r15, " + s->etiqueta + "   ; " + dest->sval);
-        } else {
-            /* compuesto: dest op= val  ->  dest = dest <op> val */
-            emit("LOAD $r15, " + s->etiqueta);
-            emit("PUSH $r15");
-            gen_expr(val);
-            emit("MOV $r12, $r15");
-            emit("POP $r11");
-            bool real = (s->tipo==TIPO_DECIMAL) || es_real(val->tipo);
-            if (real) { if (s->tipo!=TIPO_DECIMAL) emit("ITOF $r11,$r11,$r11");
-                        if (!es_real(val->tipo)) emit("ITOF $r12,$r12,$r12"); }
-            char o = op[0];
-            if (o=='+') emit(real?"FADD $r15,$r11,$r12":"ADD $r15,$r11,$r12");
-            else if (o=='-') emit(real?"FSUB $r15,$r11,$r12":"SUB $r15,$r11,$r12");
-            else if (o=='*') emit(real?"FMUL $r15,$r11,$r12":"MUL $r15,$r11,$r12");
-            else if (o=='/') emit(real?"FDIV $r15,$r11,$r12":"DIV $r15,$r11,$r12");
-            else if (o=='%') emit("MOD $r15,$r11,$r12");
-            emit("STORE $r15, " + s->etiqueta);
+        if (!s) { cg_err(n->linea, "destino no declarado: " + dest->sval); return; }
+        if (es_escalar_simple(s)) {
+            if (op == "=") {
+                gen_expr(val);
+                if (s->tipo==TIPO_DECIMAL && !es_real(val->tipo)) emit("ITOF $r15,$r15,$r15");
+                emit("STORE $r15, " + s->etiqueta + "   ; " + dest->sval);
+            } else {
+                /* compuesto: dest op= val  ->  dest = dest <op> val */
+                emit("LOAD $r15, " + s->etiqueta);
+                emit("PUSH $r15");
+                gen_expr(val);
+                emit("MOV $r12, $r15");
+                emit("POP $r11");
+                bool real = (s->tipo==TIPO_DECIMAL) || es_real(val->tipo);
+                if (real) { if (s->tipo!=TIPO_DECIMAL) emit("ITOF $r11,$r11,$r11");
+                            if (!es_real(val->tipo)) emit("ITOF $r12,$r12,$r12"); }
+                emit_op_arit(op[0], real);
+                emit("STORE $r15, " + s->etiqueta);
+            }
+            return;
         }
+    }
+
+    /* cualquier otro destino (a[i], m[i][j], ...): se calcula su direccion */
+    LV l = gen_addr(dest);                   /* direccion -> R15 */
+    if (l.tipo == TIPO_TDA && l.dims.empty()) {
+        cg_err(n->linea, "la asignacion de TDA aun no esta soportada por el generador");
         return;
     }
-    /* destino indexado (arreglo/matriz) */
-    if (dest->clase == N_INDICE || dest->clase == N_INDICE2) {
-        TipoDato te;
-        gen_lvalue_dir(dest, te);            /* direccion -> R15 */
-        emit("PUSH $r15                  ; direccion destino");
+    emit("PUSH $r15                  ; direccion destino");
+    if (op == "=") {
         gen_expr(val);
-        if (te==TIPO_DECIMAL && !es_real(val->tipo)) emit("ITOF $r15,$r15,$r15");
+        if (es_real(l.tipo) && !es_real(val->tipo)) emit("ITOF $r15,$r15,$r15");
         emit("POP  $r11                  ; direccion");
-        emit("STORER $r15, $r11          ; destino[idx] = valor");
-        return;
+        emit("STORER $r15, $r11          ; destino = valor");
+    } else {
+        /* compuesto sobre un elemento: se lee, se opera y se vuelve a escribir.
+         * Antes el operador se perdia y se compilaba como '='. */
+        emit("MOV  $r11, $r15");
+        emit("LOADA $r15, $r11           ; valor actual");
+        emit("PUSH $r15");
+        gen_expr(val);
+        emit("MOV  $r12, $r15            ; operando derecho");
+        emit("POP  $r11                  ; valor actual");
+        bool real = es_real(l.tipo) || es_real(val->tipo);
+        if (real) { if (!es_real(l.tipo)) emit("ITOF $r11,$r11,$r11");
+                    if (!es_real(val->tipo)) emit("ITOF $r12,$r12,$r12"); }
+        emit_op_arit(op[0], real);
+        emit("POP  $r11                  ; direccion");
+        emit("STORER $r15, $r11          ; destino = destino <op> valor");
     }
-    emit("; asignacion a destino no soportado");
+}
+
+/* dimensiones literales de 'entero v[5]' / 'entero m[2][3]' */
+static std::vector<int> dims_de_decl(Nodo* lista, int linea) {
+    std::vector<int> d;
+    if (!lista) return d;
+    for (auto e : lista->hijos) {
+        if (e->clase != N_LIT_ENT || e->ival < 1) {
+            cg_err(linea, "la dimension debe ser un literal entero positivo");
+            d.push_back(1);
+        } else d.push_back((int)e->ival);
+    }
+    return d;
 }
 
 static void gen_decl(Nodo* n) {
     switch (n->clase) {
         case N_DECL_VAR: {
-            Simbolo* s = declarar(n->sval, n->tipo, C_VARIABLE);
+            std::vector<int> dims = dims_de_decl(n->hijos.empty() ? nullptr : n->hijos[0], n->linea);
+            if (!dims.empty()) {
+                /* arreglo o matriz declarado como 'tipo id[n]' / 'tipo id[f][c]' */
+                int total = 1;
+                for (int d : dims) total *= d;
+                total *= palabras_de(n->tipo, n->tipo_nombre, n->linea);
+                Simbolo* s;
+                if (dims.size() == 1)
+                    s = declarar(n->sval, n->tipo, C_ARREGLO, dims[0], 0, 0, n->tipo_nombre);
+                else
+                    s = declarar(n->sval, n->tipo, C_MATRIZ, dims[0]*dims[1], dims[0], dims[1], n->tipo_nombre);
+                reservar_espacio(s->etiqueta, total);
+                if (n->hijos.size() > 1)
+                    cg_err(n->linea, "los inicializadores de arreglo no estan soportados");
+                break;
+            }
+            if (n->tipo == TIPO_TDA) {
+                cg_err(n->linea, "las variables de tipo TDA aun no estan soportadas por el generador");
+                break;
+            }
+            Simbolo* s = declarar(n->sval, n->tipo, C_VARIABLE, 0, 0, 0, n->tipo_nombre);
             reservar_var(s->etiqueta);
             if (n->hijos.size() > 1) {         /* init */
                 gen_expr(n->hijos[1]);
@@ -386,15 +551,15 @@ static void gen_decl(Nodo* n) {
         }
         case N_DECL_ARR: {
             int len = (n->hijos[0]->clase==N_LIT_ENT)? (int)n->hijos[0]->ival : 1;
-            Simbolo* s = declarar(n->sval, n->tipo, C_ARREGLO, len);
-            reservar_espacio(s->etiqueta, len);
+            Simbolo* s = declarar(n->sval, n->tipo, C_ARREGLO, len, 0, 0, n->tipo_nombre);
+            reservar_espacio(s->etiqueta, len * palabras_de(n->tipo, n->tipo_nombre, n->linea));
             break;
         }
         case N_DECL_MAT: {
             int f = (n->hijos[0]->clase==N_LIT_ENT)? (int)n->hijos[0]->ival:1;
             int c = (n->hijos[1]->clase==N_LIT_ENT)? (int)n->hijos[1]->ival:1;
-            Simbolo* s = declarar(n->sval, n->tipo, C_MATRIZ, f*c, f, c);
-            reservar_espacio(s->etiqueta, f*c);
+            Simbolo* s = declarar(n->sval, n->tipo, C_MATRIZ, f*c, f, c, n->tipo_nombre);
+            reservar_espacio(s->etiqueta, f*c * palabras_de(n->tipo, n->tipo_nombre, n->linea));
             break;
         }
         case N_DECL_TDA:
@@ -403,55 +568,107 @@ static void gen_decl(Nodo* n) {
             break;
         case N_DECL_FUNC:
         case N_DECL_PROC: {
-            /* genera el cuerpo en la zona de funciones */
-            declarar(n->sval, n->tipo,
-                     n->clase==N_DECL_FUNC? C_FUNCION : C_PROCEDIMIENTO);
-            std::string* prev = destino_actual;
+            /* La funcion se genera completa en la zona 'funciones'.
+             *
+             *   func_X:        ; prologo
+             *     POP  R(n)..R1        saca los argumentos de la pila a R1..Rn
+             *     LOAD/PUSH ...        apila el valor actual de cada posicion
+             *                          estatica (parametros, locales, LR guardado):
+             *                          asi la activacion anterior no se pierde
+             *     STORE R1..Rn         los argumentos pasan a ser los parametros
+             *     STORE R14, lr_X      guarda la direccion de retorno
+             *     ...cuerpo...
+             *   fin_X:         ; epilogo (tambien destino de 'retornar')
+             *     LOAD R14, lr_X       recupera LR de ESTA activacion
+             *     POP/STORE ...        restaura las posiciones (orden inverso)
+             *     RET                  el valor de retorno sigue en R15
+             */
+            Simbolo* fs = tabla.buscar(n->sval);
+            if (!fs || (fs->clase != C_FUNCION && fs->clase != C_PROCEDIMIENTO)) {
+                Simbolo sim; sim.nombre = n->sval; sim.tipo = n->tipo;
+                sim.clase = (n->clase==N_DECL_FUNC)? C_FUNCION : C_PROCEDIMIENTO;
+                for (auto p : n->hijos[0]->hijos) {
+                    ParamInfo pi; pi.nombre = p->sval; pi.tipo = p->tipo; pi.tipo_nombre = p->tipo_nombre;
+                    sim.parametros.push_back(pi);
+                }
+                tabla.declarar(sim);
+            }
+            Nodo* params = n->hijos[0];
+            int np = (int)params->hijos.size();
+            if (np > 8) cg_err(n->linea, "mas de 8 parametros en '" + n->sval + "'");
+
+            Funcion f;
+            f.nombre = n->sval; f.lbl_lr = "lr_" + n->sval; f.lbl_fin = "fin_" + n->sval;
+            f.tipo_ret = n->tipo;
+            Funcion* prev_f = g_func;
+            std::string* prev_dest = destino_actual;
+            std::string salva_romper = etiqueta_romper;
+            etiqueta_romper.clear();
+
+            /* 1) el cuerpo primero, para conocer todas las posiciones locales */
+            g_func = &f;
             std::string cuerpo;
             destino_actual = &cuerpo;
             tabla.entrar_ambito();
-            emit_lbl("func_" + n->sval);
-            /* parametros: estan en la pila; los copiamos a variables locales.
-               Para simplicidad usamos paso por valor en registros no: los
-               argumentos se apilan antes del CALL; aqui los leemos relativos
-               a SP. Modelo simple: parametros se tratan como variables en RAM
-               inicializadas desde la pila. */
-            Nodo* params = n->hijos[0];
-            int np = (int)params->hijos.size();
-            /* preservar LR (R14) por si el cuerpo hace llamadas; lo guardamos
-               en una variable de datos propia de esta funcion. */
-            std::string lr_save = "lr_" + n->sval;
-            datos.push_back(lr_save + ":  .word 0");
-            /* declarar primero las variables de los parametros (en orden) */
-            std::vector<Simbolo*> ps(np);
+            std::vector<std::string> et_param(np);
             for (int i = 0; i < np; i++) {
                 Nodo* p = params->hijos[i];
-                ps[i] = declarar(p->sval, p->tipo, C_PARAMETRO);
-                reservar_var(ps[i]->etiqueta);
+                Simbolo* ps = declarar(p->sval, p->tipo, C_PARAMETRO, 0, 0, 0, p->tipo_nombre);
+                et_param[i] = ps->etiqueta;
+                reservar_var(ps->etiqueta);
             }
-            /* los args se apilaron izq->der; la cima es el ultimo.
-               Se extraen en orden inverso. */
-            for (int i = np - 1; i >= 0; i--) {
-                emit("POP $r15                 ; param " + params->hijos[i]->sval);
-                emit("STORE $r15, " + ps[i]->etiqueta);
-            }
-            emit("STORE $r14, " + lr_save + "   ; preservar LR");
-            gen_sent(n->hijos[1]);             /* cuerpo */
-            emit("LOAD $r14, " + lr_save + "   ; restaurar LR");
-            emit("RET");
+            gen_sent(n->hijos[1]);
             tabla.salir_ambito();
-            funciones.push_back(cuerpo);
-            destino_actual = prev;
+
+            /* 2) prologo + cuerpo + epilogo */
+            std::string completo;
+            destino_actual = &completo;
+            datos.push_back(f.lbl_lr + ":  .word 0");
+            std::vector<std::string> salvar = f.estaticos;
+            salvar.push_back(f.lbl_lr);
+            emit_lbl("func_" + n->sval);
+            for (int i = np - 1; i >= 0; i--)
+                emit("POP $r" + std::to_string(i + 1) + "                 ; argumento " + params->hijos[i]->sval);
+            for (auto& l : salvar) { emit("LOAD $r11, " + l); emit("PUSH $r11"); }
+            for (int i = 0; i < np; i++)
+                emit("STORE $r" + std::to_string(i + 1) + ", " + et_param[i] + "   ; parametro " + params->hijos[i]->sval);
+            emit("STORE $r14, " + f.lbl_lr + "   ; guardar LR");
+            completo += cuerpo;
+            emit_lbl(f.lbl_fin);
+            emit("LOAD $r14, " + f.lbl_lr + "   ; recuperar LR");
+            for (int i = (int)salvar.size() - 1; i >= 0; i--) {
+                emit("POP $r11");
+                emit("STORE $r11, " + salvar[i]);
+            }
+            emit("RET");
+
+            funciones.push_back(completo);
+            destino_actual = prev_dest;
+            g_func = prev_f;
+            etiqueta_romper = salva_romper;
             break;
         }
         default: break;
     }
 }
 
+/* paso de un 'desde': +1 / -1 si se conoce en compilacion, 0 si es dinamico */
+static int signo_paso(Nodo* p) {
+    if (p->clase == N_LIT_ENT) return (p->ival >= 0) ? 1 : -1;
+    if (p->clase == N_UNOP && p->sval == "-" && p->hijos[0]->clase == N_LIT_ENT) return -1;
+    if (p->clase == N_UNOP && p->sval == "+" && p->hijos[0]->clase == N_LIT_ENT) return 1;
+    return 0;
+}
+
 static void gen_sent(Nodo* n) {
     if (!n) return;
     switch (n->clase) {
         case N_BLOQUE:
+            /* cada bloque abre un ambito (igual que semantica.cpp) */
+            tabla.entrar_ambito();
+            for (auto h : n->hijos) gen_sent(h);
+            tabla.salir_ambito();
+            break;
         case N_LISTA:
             for (auto h : n->hijos) gen_sent(h);
             break;
@@ -502,49 +719,81 @@ static void gen_sent(Nodo* n) {
             break;
         }
         case N_DESDE: {
-            /* desde i = e0 hasta e1 paso e2 { ... } */
+            /* desde i = e0 hasta e1 paso e2 { ... }
+             * El sentido de la comparacion depende del signo del paso:
+             *   paso >= 0 : se sale cuando i > limite   (JG)
+             *   paso <  0 : se sale cuando i < limite   (JL)
+             * Si el paso no se conoce en compilacion, se decide en ejecucion. */
             Simbolo* s = tabla.buscar(n->sval);
             if (!s) { s = declarar(n->sval, TIPO_ENTERO, C_VARIABLE);
                       reservar_var(s->etiqueta); }
+            std::string etiq_i = s->etiqueta;
             gen_expr(n->hijos[0]);
-            emit("STORE $r15, " + s->etiqueta + "   ; desde " + n->sval);
+            emit("STORE $r15, " + etiq_i + "   ; desde " + n->sval);
             std::string lini=nueva_etq("ds"), lfin=nueva_etq("ds_x");
             std::string salva = etiqueta_romper; etiqueta_romper = lfin;
+            int sg = signo_paso(n->hijos[2]);
+
+            auto comparar_con_limite = [&]() {          /* deja flags de CMP i,limite */
+                emit("LOAD $r11, " + etiq_i);
+                emit("PUSH $r11");
+                gen_expr(n->hijos[1]);                  /* limite -> R15 */
+                emit("MOV $r12, $r15");
+                emit("POP $r11");
+                emit("CMP $r11, $r12");
+            };
+
             emit_lbl(lini);
-            /* condicion: i <= hasta */
-            emit("LOAD $r11, " + s->etiqueta);
-            emit("PUSH $r11");
-            gen_expr(n->hijos[1]);           /* limite -> R15 */
-            emit("MOV $r12, $r15");
-            emit("POP $r11");
-            emit("CMP $r11, $r12");
-            emit("JG " + lfin);              /* i > limite -> salir */
+            if (sg > 0) {
+                comparar_con_limite();
+                emit("JG " + lfin);                     /* i > limite -> salir */
+            } else if (sg < 0) {
+                comparar_con_limite();
+                emit("JL " + lfin);                     /* i < limite -> salir */
+            } else {
+                std::string lneg = nueva_etq("ds_neg"), lcuerpo = nueva_etq("ds_cuerpo");
+                gen_expr(n->hijos[2]);                  /* paso -> R15 */
+                emit("LDI $r11,#0"); emit("CMP $r15,$r11");
+                emit("JL " + lneg);                     /* paso < 0 */
+                comparar_con_limite();
+                emit("JG " + lfin);
+                emit("JMP " + lcuerpo);
+                emit_lbl(lneg);
+                comparar_con_limite();
+                emit("JL " + lfin);
+                emit_lbl(lcuerpo);
+            }
             gen_sent(n->hijos[3]);           /* cuerpo */
             /* incremento: i = i + paso */
-            emit("LOAD $r11, " + s->etiqueta);
+            emit("LOAD $r11, " + etiq_i);
             emit("PUSH $r11");
             gen_expr(n->hijos[2]);           /* paso -> R15 */
             emit("MOV $r12, $r15");
             emit("POP $r11");
             emit("ADD $r15, $r11, $r12");
-            emit("STORE $r15, " + s->etiqueta);
+            emit("STORE $r15, " + etiq_i);
             emit("JMP " + lini);
             emit_lbl(lfin);
             etiqueta_romper = salva;
             break;
         }
         case N_SEGUN: {
-            /* segun(e){ caso v: ... ; predeterminado: ... } */
+            /* segun(e){ caso v: ... ; predeterminado: ... }
+             * Cada 'segun' tiene su propia posicion temporal: antes era una
+             * unica etiqueta 'seg_tmp' y dos 'segun' en ambitos distintos
+             * producian una etiqueta duplicada en el ensamblador. */
             std::string lfin=nueva_etq("sg_x");
+            std::string tmp = "seg_tmp_" + std::to_string(etq++);
+            datos.push_back(tmp + ":  .word 0");
             std::string salva = etiqueta_romper; etiqueta_romper = lfin;
             gen_expr(n->hijos[0]);           /* valor -> R15 */
-            emit("STORE $r15, seg_tmp");
+            emit("STORE $r15, " + tmp);
             Nodo* pred = nullptr;
             for (size_t i=1;i<n->hijos.size();i++) {
                 Nodo* c = n->hijos[i];
                 if (c->sval=="pred") { pred = c; continue; }
                 std::string lno=nueva_etq("ca_n");
-                emit("LOAD $r11, seg_tmp");
+                emit("LOAD $r11, " + tmp);
                 gen_expr(c->hijos[0]);       /* valor del caso -> R15 */
                 emit("CMP $r11, $r15");
                 emit("JNZ " + lno);
@@ -555,16 +804,21 @@ static void gen_sent(Nodo* n) {
             if (pred) for (auto h : pred->hijos) gen_sent(h);
             emit_lbl(lfin);
             etiqueta_romper = salva;
-            if (!tabla.buscar("seg_tmp")) {
-                Simbolo st; st.nombre="seg_tmp"; st.etiqueta="seg_tmp";
-                st.clase=C_VARIABLE; st.tipo=TIPO_ENTERO; tabla.declarar(st);
-                datos.push_back("seg_tmp:  .word 0");
-            }
             break;
         }
         case N_RETORNAR:
-            if (!n->hijos.empty()) gen_expr(n->hijos[0]);   /* valor en R15 */
-            emit("RET");
+            if (!g_func) {
+                /* 'retornar' en el programa principal: termina la ejecucion */
+                emit("HLT                     ; retornar en el programa principal");
+                break;
+            }
+            if (!n->hijos.empty()) {
+                gen_expr(n->hijos[0]);                      /* valor en R15 */
+                if (g_func->tipo_ret == TIPO_DECIMAL && !es_real(n->hijos[0]->tipo))
+                    emit("ITOF $r15,$r15,$r15   ; retorno entero -> decimal");
+            }
+            /* nunca 'RET' directo: el epilogo restaura LR y las posiciones */
+            emit("JMP " + g_func->lbl_fin);
             break;
         case N_MOSTRAR:
             for (auto h : n->hijos) {
@@ -575,14 +829,17 @@ static void gen_sent(Nodo* n) {
             break;
         case N_LEER:
             for (auto h : n->hijos) {
-                emit("IN $r15, #0              ; leer");
+                emit("IN $r15, #0              ; leer (el emulador lee un entero)");
                 if (h->clase==N_ID) {
                     Simbolo* s = tabla.buscar(h->sval);
-                    if (s) emit("STORE $r15, " + s->etiqueta);
-                } else if (h->clase==N_INDICE || h->clase==N_INDICE2) {
+                    if (!s) { cg_err(n->linea, "destino de 'leer' no declarado: " + h->sval); continue; }
+                    if (s->tipo == TIPO_DECIMAL) emit("ITOF $r15,$r15,$r15   ; entero leido -> decimal");
+                    emit("STORE $r15, " + s->etiqueta);
+                } else {
                     emit("PUSH $r15");
-                    TipoDato te; gen_lvalue_dir(h, te);
+                    LV l = gen_addr(h);
                     emit("MOV $r11, $r15"); emit("POP $r15");
+                    if (l.tipo == TIPO_DECIMAL) emit("ITOF $r15,$r15,$r15   ; entero leido -> decimal");
                     emit("STORER $r15, $r11");
                 }
             }
@@ -615,9 +872,25 @@ static void gen_sent(Nodo* n) {
     }
 }
 
-void generar_codigo(Nodo* raiz, FILE* out, const char* fuente) {
+/* registra la firma de una funcion antes de generar cuerpos, para que las
+ * llamadas (tambien las recursivas o hacia adelante) conozcan los parametros */
+static void predeclarar_func(Nodo* n) {
+    Simbolo sim; sim.nombre = n->sval; sim.tipo = n->tipo; sim.tipo_nombre = n->tipo_nombre;
+    sim.clase = (n->clase==N_DECL_FUNC)? C_FUNCION : C_PROCEDIMIENTO;
+    sim.etiqueta = "func_" + n->sval;
+    for (auto p : n->hijos[0]->hijos) {
+        ParamInfo pi; pi.nombre = p->sval; pi.tipo = p->tipo; pi.tipo_nombre = p->tipo_nombre;
+        sim.parametros.push_back(pi);
+    }
+    tabla.declarar(sim);
+}
+
+/* devuelve el numero de errores del generador (0 = salida valida) */
+int generar_codigo(Nodo* raiz, FILE* out, const char* fuente) {
     tabla.reiniciar();
     codigo.clear(); datos.clear(); funciones.clear();
+    etiqueta_romper.clear(); g_func = nullptr; g_errores_cg = 0;
+    destino_actual = &codigo;
 
     /* saltar sobre el codigo de funciones al inicio */
     std::string lmain = "main_inicio";
@@ -625,6 +898,9 @@ void generar_codigo(Nodo* raiz, FILE* out, const char* fuente) {
 
     /* el cuerpo principal del programa */
     Nodo* prog = raiz->hijos[0];
+    /* firmas de todas las funciones (globales) antes de generar ningun cuerpo */
+    for (auto h : prog->hijos)
+        if (h->clase==N_DECL_FUNC || h->clase==N_DECL_PROC) predeclarar_func(h);
     /* primero generamos las funciones (van a la zona 'funciones'),
        recorriendo las declaraciones func/proc de primer nivel */
     for (auto h : prog->hijos)
@@ -634,6 +910,8 @@ void generar_codigo(Nodo* raiz, FILE* out, const char* fuente) {
     for (auto h : prog->hijos)
         if (!(h->clase==N_DECL_FUNC || h->clase==N_DECL_PROC)) gen_sent(h);
     emit("HLT                     ; fin del programa");
+
+    if (g_errores_cg > 0) return g_errores_cg;
 
     /* --- escribir .asm --- */
     std::fprintf(out, "; ==== Codigo generado por el compilador SpryC (Fase 2) ====\n");
@@ -645,4 +923,5 @@ void generar_codigo(Nodo* raiz, FILE* out, const char* fuente) {
     }
     std::fprintf(out, "\n; ---- zona de datos ----\n");
     for (auto& d : datos) std::fprintf(out, "%s\n", d.c_str());
+    return 0;
 }

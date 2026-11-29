@@ -1,0 +1,16 @@
+// ============================================================
+// Algoritmo de Euclides en version recursiva (con modulo).
+// mcd(48, 36) = 12 ; mcd(17, 5) = 1
+// ============================================================
+funcion mcd(entero a, entero b) : entero {
+    si (b == 0) {
+        retornar a;
+    }
+    retornar mcd(b, a % b);
+}
+
+programa EuclidesRec;
+inicio
+    mostrar mcd(48, 36);
+    mostrar mcd(17, 5);
+fin EuclidesRec;

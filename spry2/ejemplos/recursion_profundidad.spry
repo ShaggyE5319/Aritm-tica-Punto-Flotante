@@ -1,0 +1,17 @@
+// ============================================================
+// Recursion profunda: suma(n) = n + suma(n-1). Cada activacion apila
+// los valores salvados de la anterior; con la RAM de 4 KB el limite
+// practico es de unos 120 niveles (ver ACCIONES_SEMANTICAS.md).
+// suma(100) = 5050
+// ============================================================
+funcion suma(entero n) : entero {
+    si (n == 0) {
+        retornar 0;
+    }
+    retornar n + suma(n - 1);
+}
+
+programa Profundidad;
+inicio
+    mostrar suma(100);
+fin Profundidad;

@@ -1,0 +1,34 @@
+// ============================================================
+// 'segun' anidado y 'segun' en mas de un ambito (funcion y programa).
+// Cada 'segun' debe poder usarse sin chocar con los demas.
+// ============================================================
+funcion clasifica(entero v) : entero {
+    entero r = 0;
+    segun (v) {
+        caso 1: r = 10;
+        caso 2: r = 20;
+        predeterminado: r = 99;
+    }
+    retornar r;
+}
+
+programa SegunMulti;
+inicio
+    entero a = 2;
+    entero b = 3;
+    entero r = 0;
+
+    segun (a) {
+        caso 1: r = 1;
+        caso 2:
+            segun (b) {
+                caso 3: r = 23;
+                predeterminado: r = 77;
+            }
+        predeterminado: r = 55;
+    }
+    mostrar r;                 // 23
+    mostrar clasifica(1);      // 10
+    mostrar clasifica(2);      // 20
+    mostrar clasifica(7);      // 99
+fin SegunMulti;

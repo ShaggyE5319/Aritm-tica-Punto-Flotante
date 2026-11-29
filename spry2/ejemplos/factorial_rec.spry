@@ -1,0 +1,18 @@
+// ============================================================
+// Recursion: factorial. Cada activacion de 'fact' debe conservar su
+// propio 'n' mientras las llamadas internas se resuelven.
+// 5! = 120, 1! = 1, 7! = 5040
+// ============================================================
+funcion fact(entero n) : entero {
+    si (n <= 1) {
+        retornar 1;
+    }
+    retornar n * fact(n - 1);
+}
+
+programa FactorialRec;
+inicio
+    mostrar fact(5);
+    mostrar fact(1);
+    mostrar fact(7);
+fin FactorialRec;
