@@ -76,11 +76,74 @@ static void reservar_espacio(const std::string& etiqueta, int palabras) {
     datos.push_back(etiqueta + ":  .space " + std::to_string(palabras));
 }
 
+/* ------------------------------------------------------------
+ * TDA: disposicion en memoria
+ *
+ * Un TDA ocupa palabras consecutivas de 64 bits, un campo tras otro en el
+ * orden de declaracion (un campo arreglo/matriz ocupa todas sus palabras;
+ * un campo de otro TDA ocupa el tamano de ese TDA). La direccion de un
+ * campo es la del TDA mas offset*8, todo calculado en compilacion.
+ * ------------------------------------------------------------ */
+struct CampoLay {
+    std::string      nombre;
+    TipoDato         tipo = TIPO_ERROR;
+    std::string      tn;            /* nombre del TDA, si el campo es de tipo TDA */
+    std::vector<int> dims;          /* vacio = escalar */
+    int              offset = 0;    /* en palabras desde el inicio del TDA */
+    int              palabras = 1;
+    Nodo*            init = nullptr;/* valor por defecto declarado en el campo */
+};
+struct TdaLay {
+    std::string nombre;
+    std::vector<CampoLay> campos;
+    int  palabras = 1;
+    bool listo = false, en_curso = false;
+    Nodo* nodo = nullptr;           /* N_DECL_TDA */
+};
+static std::map<std::string, TdaLay> layouts;
+
+static TdaLay* layout(const std::string& nombre, int linea);
+
 /* palabras de 64 bits que ocupa un valor del tipo dado */
 static int palabras_de(TipoDato t, const std::string& tn, int linea) {
-    (void)tn;
-    if (t == TIPO_TDA) { cg_err(linea, "los TDA aun no estan soportados por el generador"); return 1; }
-    return 1;
+    if (t != TIPO_TDA) return 1;
+    TdaLay* l = layout(tn, linea);
+    return l ? l->palabras : 1;
+}
+
+/* calcula (una vez) el layout del TDA 'nombre' */
+static TdaLay* layout(const std::string& nombre, int linea) {
+    auto it = layouts.find(nombre);
+    if (it == layouts.end()) { cg_err(linea, "tipo TDA no declarado: '" + nombre + "'"); return nullptr; }
+    TdaLay* t = &it->second;
+    if (t->listo) return t;
+    if (t->en_curso) { cg_err(linea, "el TDA '" + nombre + "' se contiene a si mismo"); return nullptr; }
+    t->en_curso = true;
+    int off = 0;
+    for (auto c : t->nodo->hijos) {                 /* N_CAMPO_TDA */
+        CampoLay cl;
+        cl.nombre = c->sval; cl.tipo = c->tipo; cl.tn = c->tipo_nombre;
+        if (!c->hijos.empty())
+            for (auto d : c->hijos[0]->hijos) cl.dims.push_back((int)d->ival);
+        if (c->hijos.size() > 1) cl.init = c->hijos[1];
+        int p = palabras_de(cl.tipo, cl.tn, c->linea);
+        for (int d : cl.dims) p *= d;
+        cl.palabras = p; cl.offset = off; off += p;
+        t->campos.push_back(cl);
+    }
+    t->palabras = off > 0 ? off : 1;
+    t->en_curso = false; t->listo = true;
+    return t;
+}
+
+/* junta todos los N_DECL_TDA del AST (estan antes o dentro del programa) */
+static void recolectar_tda(Nodo* n) {
+    if (!n) return;
+    if (n->clase == N_DECL_TDA) {
+        TdaLay t; t.nombre = n->sval; t.nodo = n;
+        layouts[n->sval] = t;
+    }
+    for (auto h : n->hijos) recolectar_tda(h);
 }
 
 /* --- declaracion de simbolos con etiquetas de datos --- */
@@ -414,10 +477,25 @@ static LV gen_addr(Nodo* n) {
             indexar(l, n->hijos[1], n->linea);
             return l;
         }
-        case N_CAMPO:
-            cg_err(n->linea, "el acceso a campos de un TDA aun no esta soportado por el generador");
-            emit("LDI $r15, #0");
-            return l;
+        case N_CAMPO: {                        /* base.campo */
+            l = gen_addr(n->hijos[0]);         /* direccion del TDA -> R15 */
+            if (l.tipo != TIPO_TDA || !l.dims.empty()) {
+                cg_err(n->linea, "se accede al campo '" + n->sval + "' de algo que no es un TDA");
+                return LV();
+            }
+            TdaLay* t = layout(l.tn, n->linea);
+            if (!t) return LV();
+            const CampoLay* campo = nullptr;
+            for (auto& c : t->campos) if (c.nombre == n->sval) { campo = &c; break; }
+            if (!campo) {
+                cg_err(n->linea, "el TDA '" + t->nombre + "' no tiene el campo '" + n->sval + "'");
+                return LV();
+            }
+            if (campo->offset)
+                emit("ADDI $r15, #" + std::to_string(campo->offset * 8) + "   ; campo " + n->sval);
+            LV r; r.tipo = campo->tipo; r.tn = campo->tn; r.dims = campo->dims;
+            return r;
+        }
         default:
             cg_err(n->linea, "la expresion no es un valor asignable (no tiene direccion)");
             emit("LDI $r15, #0");
@@ -431,6 +509,90 @@ static LV gen_addr(Nodo* n) {
 static bool es_escalar_simple(Simbolo* s) {
     return s && s->tipo != TIPO_TDA &&
            (s->clase == C_VARIABLE || s->clase == C_PARAMETRO || s->clase == C_CONSTANTE);
+}
+
+/* --- construccion y copia de TDA ---
+ * En todas, la DIRECCION del TDA destino esta en el tope de la pila y se
+ * conserva (quien llama la desapila). Asi se pueden evaluar expresiones
+ * (que usan R11/R12/R15 y la pila de forma balanceada) entre campo y campo. */
+
+/* R15 = valor ya calculado; lo guarda en el campo de offset 'offset' (palabras) */
+static void gen_guardar_campo(int offset) {
+    emit("POP  $r11");                  /* direccion del TDA ... */
+    emit("PUSH $r11");                  /* ... que se conserva en la pila */
+    if (offset) emit("ADDI $r11, #" + std::to_string(offset * 8));
+    emit("STORER $r15, $r11");
+}
+
+/* valores por defecto declarados en los campos (CampoTDA ::= ... "=" Expresion).
+ * Recursivo: un campo de tipo TDA aplica los valores por defecto de SU tipo,
+ * con el desplazamiento acumulado 'base' (en palabras). */
+static void gen_tda_defaults(TdaLay* t, int base) {
+    for (auto& c : t->campos) {
+        if (c.tipo == TIPO_TDA && c.dims.empty()) {
+            if (c.init) {
+                cg_err(c.init->linea, "valor inicial no soportado en el campo '" + c.nombre + "' (TDA)");
+                continue;
+            }
+            TdaLay* sub = layout(c.tn, 0);
+            if (sub) gen_tda_defaults(sub, base + c.offset);
+            continue;
+        }
+        if (!c.init) continue;
+        if (!c.dims.empty() || c.tipo == TIPO_TDA) {
+            cg_err(c.init->linea, "valor inicial no soportado en el campo '" + c.nombre +
+                                  "' (arreglo o matriz)");
+            continue;
+        }
+        gen_expr(c.init);
+        if (c.tipo == TIPO_DECIMAL && !es_real(c.init->tipo)) emit("ITOF $r15,$r15,$r15");
+        gen_guardar_campo(base + c.offset);
+    }
+}
+
+/* deja el TDA destino con el valor de 'val':
+ *   nullptr           -> solo los valores por defecto
+ *   nuevo T(a, b, ...) -> defaults y luego los argumentos, por orden de campo
+ *   otro TDA de tipo T -> copia palabra a palabra                            */
+static void gen_tda_construir(TdaLay* t, Nodo* val, int linea) {
+    if (!val) { gen_tda_defaults(t, 0); return; }
+    if (val->clase == N_NUEVO) {
+        gen_tda_defaults(t, 0);
+        for (size_t i = 0; i < val->hijos.size(); i++) {
+            if (i >= t->campos.size()) {
+                cg_err(val->linea, "demasiados argumentos en 'nuevo " + t->nombre + "'");
+                break;
+            }
+            CampoLay& c = t->campos[i];
+            if (c.tipo == TIPO_TDA || !c.dims.empty()) {
+                cg_err(val->linea, "el campo '" + c.nombre + "' no puede inicializarse con un argumento");
+                continue;
+            }
+            Nodo* a = val->hijos[i];
+            gen_expr(a);
+            if (c.tipo == TIPO_DECIMAL && !es_real(a->tipo)) emit("ITOF $r15,$r15,$r15");
+            gen_guardar_campo(c.offset);
+        }
+        return;
+    }
+    LV src = gen_addr(val);                       /* direccion origen -> R15 */
+    if (src.tipo != TIPO_TDA || src.tn != t->nombre || !src.dims.empty()) {
+        cg_err(linea, "se esperaba un valor del TDA '" + t->nombre + "'");
+        return;
+    }
+    if (t->palabras > 64) {
+        cg_err(linea, "el TDA '" + t->nombre + "' es demasiado grande para copiarlo (" +
+                      std::to_string(t->palabras) + " palabras)");
+        return;
+    }
+    emit("MOV  $r12, $r15            ; direccion origen");
+    emit("POP  $r11");
+    emit("PUSH $r11                  ; direccion destino (se conserva)");
+    for (int k = 0; k < t->palabras; k++) {
+        emit("LOADA  $r15, $r12");
+        emit("STORER $r15, $r11");
+        if (k + 1 < t->palabras) { emit("ADDI $r12, #8"); emit("ADDI $r11, #8"); }
+    }
 }
 
 static void gen_asign(Nodo* n) {
@@ -467,7 +629,13 @@ static void gen_asign(Nodo* n) {
     /* cualquier otro destino (a[i], m[i][j], ...): se calcula su direccion */
     LV l = gen_addr(dest);                   /* direccion -> R15 */
     if (l.tipo == TIPO_TDA && l.dims.empty()) {
-        cg_err(n->linea, "la asignacion de TDA aun no esta soportada por el generador");
+        /* asignacion de un TDA completo: copia o 'nuevo' */
+        if (op != "=") { cg_err(n->linea, "el operador '" + op + "' no se puede aplicar a un TDA"); return; }
+        TdaLay* t = layout(l.tn, n->linea);
+        if (!t) return;
+        emit("PUSH $r15                  ; direccion destino");
+        gen_tda_construir(t, val, n->linea);
+        emit("POP  $r11");
         return;
     }
     emit("PUSH $r15                  ; direccion destino");
@@ -527,7 +695,16 @@ static void gen_decl(Nodo* n) {
                 break;
             }
             if (n->tipo == TIPO_TDA) {
-                cg_err(n->linea, "las variables de tipo TDA aun no estan soportadas por el generador");
+                /* variable TDA: bloque de palabras consecutivas + construccion
+                 * (defaults, 'nuevo T(...)' o copia) cada vez que se ejecuta la declaracion */
+                TdaLay* t = layout(n->tipo_nombre, n->linea);
+                if (!t) break;
+                Simbolo* s = declarar(n->sval, TIPO_TDA, C_VARIABLE, 0, 0, 0, n->tipo_nombre);
+                reservar_espacio(s->etiqueta, t->palabras);
+                emit("LEA  $r15, " + s->etiqueta + "   ; &" + n->sval);
+                emit("PUSH $r15                  ; direccion del TDA");
+                gen_tda_construir(t, n->hijos.size() > 1 ? n->hijos[1] : nullptr, n->linea);
+                emit("POP  $r11");
                 break;
             }
             Simbolo* s = declarar(n->sval, n->tipo, C_VARIABLE, 0, 0, 0, n->tipo_nombre);
@@ -891,6 +1068,8 @@ int generar_codigo(Nodo* raiz, FILE* out, const char* fuente) {
     codigo.clear(); datos.clear(); funciones.clear();
     etiqueta_romper.clear(); g_func = nullptr; g_errores_cg = 0;
     destino_actual = &codigo;
+    layouts.clear();
+    recolectar_tda(raiz);
 
     /* saltar sobre el codigo de funciones al inicio */
     std::string lmain = "main_inicio";

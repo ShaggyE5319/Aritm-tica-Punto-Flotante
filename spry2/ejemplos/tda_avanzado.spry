@@ -1,0 +1,44 @@
+// ============================================================
+// TDA avanzado: TDA anidado (Persona contiene Fecha), campos arreglo y
+// matriz dentro de un TDA, valores por defecto (anio = 2026, tambien en
+// el TDA anidado), arreglo de TDA, copia entre elementos y 'nuevo' sobre
+// un campo TDA.
+// ============================================================
+tda Fecha {
+    entero dia;
+    entero mes;
+    entero anio = 2026;
+};
+
+tda Persona {
+    entero id;
+    Fecha nacimiento;
+    decimal notas[3];
+    entero m[2][2];
+};
+
+programa TdaAvanzado;
+inicio
+    Persona a;
+    arreglo gente[2] de Persona;
+
+    a.id = 5;
+    a.nacimiento.dia = 12;
+    a.nacimiento.mes += 3;
+    mostrar a.nacimiento.anio;
+    a.notas[0] = 4.5;
+    a.notas[2] = 3;
+    a.notas[2] += 1.0;
+    mostrar a.notas[0] + a.notas[2];
+    a.m[1][0] = 9;
+    mostrar a.m[1][0];
+    gente[1] = a;
+    mostrar gente[1].nacimiento.dia;
+    gente[0].id = 77;
+    mostrar gente[0].id + gente[1].id;
+    a.id++;
+    mostrar a.id;
+    a.nacimiento = nuevo Fecha(1, 2, 3);
+    mostrar a.nacimiento.anio;
+    mostrar gente[1].nacimiento.anio;
+fin TdaAvanzado;

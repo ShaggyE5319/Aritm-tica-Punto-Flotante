@@ -1,0 +1,30 @@
+// ============================================================
+// TDA con campos de distinto tipo: lectura, escritura, compuestos,
+// copia entre variables TDA y constructor 'nuevo'.
+// ============================================================
+tda Punto {
+    decimal x;
+    decimal y;
+    entero id;
+};
+
+programa TdaPunto;
+inicio
+    Punto p;
+    Punto q;
+
+    p.x = 1.5;
+    p.y = 2.5;
+    p.id = 7;
+    q = p;                     // copia campo a campo
+    q.x += 1.0;                // q.x = 2.5, p.x sigue en 1.5
+
+    mostrar p.x;               // 1.5
+    mostrar q.x;               // 2.5
+    mostrar p.x + p.y;         // 4
+    mostrar q.id;              // 7
+
+    Punto r = nuevo Punto(3.0, 4.0, 9);
+    mostrar r.y;               // 4
+    mostrar r.id;              // 9
+fin TdaPunto;

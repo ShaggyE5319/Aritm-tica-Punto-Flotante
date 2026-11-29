@@ -1,0 +1,15 @@
+// No se puede asignar un TDA a una variable de otro TDA.
+tda Punto {
+    decimal x;
+};
+
+tda Color {
+    entero r;
+};
+
+programa TdaIncompatible;
+inicio
+    Punto p;
+    Color c;
+    p = c;
+fin TdaIncompatible;

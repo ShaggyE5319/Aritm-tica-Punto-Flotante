@@ -1,0 +1,11 @@
+// 'nuevo' construye dentro de una variable TDA; usado como valor suelto
+// no hay donde construir (no existe heap) y el generador debe rechazarlo.
+tda Punto {
+    decimal x;
+    decimal y;
+};
+
+programa NuevoSuelto;
+inicio
+    mostrar nuevo Punto(1.0, 2.0);
+fin NuevoSuelto;
