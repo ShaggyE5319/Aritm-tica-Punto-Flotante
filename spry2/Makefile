@@ -18,7 +18,7 @@ ASM     := 03-ensamblador/ensamblador
 LINK    := 04-enlazador/enlazador
 EMU     := 05-emulador/emulador
 
-.PHONY: all clean test test2 gui
+.PHONY: all clean test test2 tests gui
 
 all: $(PREPROC) $(LEXICO) $(COMPILA) $(COMPILA2) $(ASM) $(LINK) $(EMU)
 	@echo "==> SPL construido: preprocesador, lexico, compiladores (F1 y F2 YACC), ensamblador, enlazador, emulador."
@@ -78,6 +78,10 @@ test2: all
 	    echo "----- $$p -----"; \
 	    ./spry.sh ejemplos/$$p.spry -b 0x200 -q -m 500000 2>/dev/null | grep -E "OUT"; \
 	done
+
+# Regresion con salidas esperadas (ejemplos/*.esperado y ejemplos/negativos/*.error)
+tests: all
+	@tests/run.sh
 
 # --- Interfaz grafica (Tkinter) ---
 gui: all
